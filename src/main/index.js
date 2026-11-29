@@ -1,5 +1,5 @@
 /**
- * 飞牛音乐 PC 客户端 - 主进程
+ * FnMusic Local Client - 非官方飞牛 NAS 音乐客户端 · 主进程
  */
 const { app, BrowserWindow, ipcMain, screen, Tray, Menu, globalShortcut } = require('electron');
 // 飞牛 NAS 局域网自签证书：客户端允许连接（仅用于本地 NAS，请在可信网络使用）
@@ -97,7 +97,7 @@ function createMainWindow() {
     height: 800,
     minWidth: 960,
     minHeight: 640,
-    title: '飞牛音乐',
+    title: 'FnMusic Local Client - 飞牛 NAS 音乐（非官方）',
     frame: false,          // 去掉系统标题栏和菜单栏，用自定义标题栏融入主题
     backgroundColor: '#14121b',
     webPreferences: {
@@ -146,7 +146,7 @@ function createTray() {
   try {
     const iconPath = path.join(__dirname, '../../assets/tray.png');
     tray = new Tray(iconPath);
-    tray.setToolTip('飞牛音乐');
+    tray.setToolTip('FnMusic Local Client（非官方）');
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: '显示主窗口', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
       { label: '桌面歌词', type: 'checkbox', checked: !!lyricWindow, click: m => m.checked ? createLyricWindow() : lyricWindow?.close() },

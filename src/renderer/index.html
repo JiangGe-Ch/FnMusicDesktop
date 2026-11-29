@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>飞牛音乐</title>
+  <title>FnMusic Local Client - 飞牛 NAS 音乐（非官方）</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -24,7 +24,7 @@
         <div class="brand-logo">
           <svg viewBox="0 0 64 64" width="64" height="64"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5b6e"/><stop offset="1" stop-color="#e01e3a"/></linearGradient></defs><rect x="4" y="4" width="56" height="56" rx="16" fill="url(#lg)"/><path d="M38 16v22.5a8.5 8.5 0 1 1-4-7.2V23l-12 2.5v18a8.5 8.5 0 1 1-4-7.2V21z" fill="#fff"/></svg>
         </div>
-        <div class="brand-text"><h1>飞牛音乐</h1><p>PERSONAL MUSIC ARCHIVE</p></div>
+        <div class="brand-text"><h1>FnMusic</h1><p>LOCAL CLIENT · 飞牛 NAS 音乐（非官方）</p></div>
       </div>
       <div class="login-form">
         <div class="form-title">登录到你的音乐库</div>
@@ -39,6 +39,7 @@
           <button id="loginBtn" class="btn-primary">登录</button>
         </div>
         <div id="loginError" class="login-error"></div>
+        <p class="unofficial-notice">非官方客户端，与飞牛（FnOS）官方无关、未经官方授权或背书。</p>
       </div>
     </div>
   </div>
@@ -46,7 +47,7 @@
   <!-- 主界面 -->
   <div id="app" class="app hidden">
     <aside class="sidebar" id="sidebar">
-      <div class="side-brand"><span class="side-logo">♫</span><span>飞牛音乐</span></div>
+      <div class="side-brand"><span class="side-logo">♫</span><span>FnMusic</span><span class="unofficial-badge">非官方</span></div>
       <nav class="nav">
         <div class="nav-group">
           <div class="nav-item active" data-view="home"><span class="nav-ico">⌂</span>首页</div>

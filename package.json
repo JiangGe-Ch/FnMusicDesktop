@@ -1,7 +1,7 @@
 {
-  "name": "fnmusic-desktop",
+  "name": "fnmusic-local-client",
   "version": "1.0.0",
-  "description": "飞牛音乐 PC 客户端 - 桌面歌词版",
+  "description": "非官方的飞牛 NAS 音乐桌面客户端 - 桌面歌词版",
   "main": "src/main/index.js",
   "author": "WorkBuddy",
   "license": "MIT",
@@ -19,9 +19,9 @@
     "playwright": "^1.65.1"
   },
   "build": {
-    "appId": "com.workbuddy.fnmusic.desktop",
-    "productName": "飞牛音乐",
-    "artifactName": "飞牛音乐-${version}-x64-setup.exe",
+    "appId": "com.workbuddy.fnmusic.local",
+    "productName": "FnMusic Local Client",
+    "artifactName": "fnmusic-local-client-${version}-x64-setup.exe",
     "directories": {
       "output": "dist"
     },
@@ -46,7 +46,7 @@
       "language": "2052",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "飞牛音乐"
+      "shortcutName": "FnMusic Local Client"
     }
   }
 }

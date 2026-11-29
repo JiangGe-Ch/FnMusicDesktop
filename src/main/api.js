@@ -1,6 +1,6 @@
 /**
- * 飞牛音乐 API 客户端（主进程）
- * 逆向自飞牛音乐 Web 前端，包含 authx 逐请求签名算法
+ * 飞牛 NAS 音乐 API 客户端（主进程）
+ * 基于公开接口分析实现，包含 authx 逐请求签名算法
  */
 const { createHash } = require('node:crypto');
 const fs = require('node:fs');
