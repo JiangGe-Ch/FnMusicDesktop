@@ -1,0 +1,52 @@
+{
+  "name": "fnmusic-desktop",
+  "version": "1.0.0",
+  "description": "飞牛音乐 PC 客户端 - 桌面歌词版",
+  "main": "src/main/index.js",
+  "author": "WorkBuddy",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64",
+    "dist:dir": "electron-builder --win --x64 --dir"
+  },
+  "dependencies": {
+    "electron-store": "^8.2.0"
+  },
+  "devDependencies": {
+    "electron": "^30.0.0",
+    "electron-builder": "^24.13.3",
+    "playwright": "^1.65.1"
+  },
+  "build": {
+    "appId": "com.workbuddy.fnmusic.desktop",
+    "productName": "飞牛音乐",
+    "artifactName": "飞牛音乐-${version}-x64-setup.exe",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "installerLanguages": ["zh_CN", "en_US"],
+      "language": "2052",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "飞牛音乐"
+    }
+  }
+}

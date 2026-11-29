@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>飞牛音乐</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- 沉浸式窗口控制：悬浮透明，融入界面，默认半透明、鼠标移入显现 -->
+  <div id="titlebar" class="titlebar">
+    <div class="tb-controls">
+      <button id="winMin" class="tb-btn" title="最小化"><span class="ico-min"></span></button>
+      <button id="winMax" class="tb-btn" title="最大化/还原"><span class="ico-max"></span></button>
+      <button id="winClose" class="tb-btn tb-close" title="关闭"><span class="ico-close"></span></button>
+    </div>
+  </div>
+
+  <!-- 登录页 -->
+  <div id="loginPage" class="login-page">
+    <div class="login-bg"></div>
+    <div class="login-content">
+      <div class="login-brand">
+        <div class="brand-logo">
+          <svg viewBox="0 0 64 64" width="64" height="64"><defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ff5b6e"/><stop offset="1" stop-color="#e01e3a"/></linearGradient></defs><rect x="4" y="4" width="56" height="56" rx="16" fill="url(#lg)"/><path d="M38 16v22.5a8.5 8.5 0 1 1-4-7.2V23l-12 2.5v18a8.5 8.5 0 1 1-4-7.2V21z" fill="#fff"/></svg>
+        </div>
+        <div class="brand-text"><h1>飞牛音乐</h1><p>PERSONAL MUSIC ARCHIVE</p></div>
+      </div>
+      <div class="login-form">
+        <div class="form-title">登录到你的音乐库</div>
+        <label>服务器地址</label>
+        <input id="serverInput" type="text" placeholder="IP / IPv6 / 域名，如 192.168.1.10:5667" autocomplete="off">
+        <label>用户名</label>
+        <input id="userInput" type="text" placeholder="请输入用户名" autocomplete="username">
+        <label>密码</label>
+        <input id="passInput" type="password" placeholder="请输入密码" autocomplete="current-password">
+        <div class="login-actions">
+          <label class="remember"><input id="rememberCheck" type="checkbox" checked> 记住登录</label>
+          <button id="loginBtn" class="btn-primary">登录</button>
+        </div>
+        <div id="loginError" class="login-error"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 主界面 -->
+  <div id="app" class="app hidden">
+    <aside class="sidebar" id="sidebar">
+      <div class="side-brand"><span class="side-logo">♫</span><span>飞牛音乐</span></div>
+      <nav class="nav">
+        <div class="nav-group">
+          <div class="nav-item active" data-view="home"><span class="nav-ico">⌂</span>首页</div>
+          <div class="nav-item" data-view="favorite"><span class="nav-ico">♥</span>收藏</div>
+          <div class="nav-item" data-view="recent"><span class="nav-ico">◷</span>最近</div>
+          <div class="nav-item" data-view="album"><span class="nav-ico">▦</span>专辑</div>
+          <div class="nav-item" data-view="artist"><span class="nav-ico">♙</span>歌手</div>
+          <div class="nav-item" data-view="genre"><span class="nav-ico">♫</span>风格</div>
+        </div>
+        <div class="nav-group-title">音乐库</div>
+        <div class="nav-group">
+          <div class="nav-item" data-view="library"><span class="nav-ico">☰</span>音乐库</div>
+          <div class="nav-item" data-view="folder"><span class="nav-ico">▤</span>文件夹</div>
+        </div>
+        <div class="nav-group-title">歌单 <button id="addPlaylistNav" class="nav-add" title="新建歌单">＋</button></div>
+        <div class="nav-group" id="playlistNav">
+          <div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span>全部歌单</div>
+        </div>
+      </nav>
+      <div class="side-footer">
+        <button id="lyricToggleBtn" class="side-btn">◉ 桌面歌词</button>
+        <button id="collapseBtn" class="side-btn side-collapse">‹ 收起</button>
+        <button id="logoutBtn" class="side-btn">退出登录</button>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div class="topbar">
+        <div class="topbar-left">
+          <button id="backBtn" class="icon-btn hidden">‹</button>
+          <h2 id="viewTitle">首页</h2>
+        </div>
+        <div class="topbar-search">
+          <span class="ts-ico">⌕</span>
+          <input id="globalSearch" type="text" placeholder="搜索歌曲 / 歌手 / 专辑 / 歌单" autocomplete="off">
+          <button id="globalSearchBtn" class="ts-btn">搜索</button>
+        </div>
+        <div class="topbar-right">
+          <span id="userLabel" class="user-label"></span>
+        </div>
+      </div>
+      <div id="content" class="content"></div>
+    </main>
+
+    <!-- 播放栏：参考 web 端底部居中玻璃胶囊 -->
+    <div class="player-wrap">
+      <div class="playbar">
+        <!-- 左：上一首 / 播放 / 下一首 -->
+        <div class="pb-transport">
+          <button id="pbPrev" class="pb-btn" title="上一首" aria-label="上一首"><span class="ic-prev"></span></button>
+          <button id="pbPlay" class="pb-btn pb-play" title="播放/暂停" aria-label="播放"><span class="ic-play"></span></button>
+          <button id="pbNext" class="pb-btn" title="下一首" aria-label="下一首"><span class="ic-next"></span></button>
+        </div>
+
+        <!-- 中：封面 + 歌曲信息 + 进度条（点击封面进入播放页） -->
+        <div class="pb-track">
+          <button id="pbOpenPlayer" class="pb-cover-btn" title="打开播放页" aria-label="全屏显示"><img id="pbCover" class="pb-cover" src="" alt=""></button>
+          <div class="pb-track-main">
+            <div class="pb-track-line">
+              <div class="pb-meta" id="pbOpenPlayer2" title="打开播放页">
+                <div id="pbTitle" class="pb-title">未播放</div>
+                <div id="pbArtist" class="pb-artist"></div>
+              </div>
+              <button id="pbFav" class="pb-mini-btn" title="收藏">♡</button>
+              <button id="pbMore" class="pb-mini-btn" title="更多">···</button>
+            </div>
+          </div>
+          <div class="pb-progress-wrap">
+            <input id="pbSeek" class="pb-seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+            <span id="pbCur" class="pb-time">0:00</span>
+            <span class="pb-time-sep">/</span>
+            <span id="pbDur" class="pb-time">0:00</span>
+          </div>
+        </div>
+
+        <!-- 右：循环 / 喜欢 / 桌面歌词 / 队列 / 音量 -->
+        <div class="pb-tools">
+          <button id="pbMode" class="pb-btn" title="播放模式" aria-label="列表循环"><span class="ic-loop">↻</span></button>
+          <button id="pbLyric" class="pb-btn" title="桌面歌词" aria-label="桌面歌词"><span class="ic-lyric">词</span></button>
+          <button id="pbQueue" class="pb-btn" title="播放列表" aria-label="播放列表"><span class="ic-queue">☰</span></button>
+          <div class="pb-volume">
+            <button id="pbVolBtn" class="pb-btn" title="静音" aria-label="音量"><span class="ic-vol">♪</span></button>
+            <input id="pbVol" type="range" min="0" max="100" value="80" aria-label="音量">
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 播放页（参考 web 端全屏显示覆盖层） -->
+    <div id="playerPage" class="player-page hidden">
+      <div id="playerBg" class="player-bg"></div>
+      <button id="playerClose" class="pp-round pp-close" title="收起" aria-label="收起">⌄</button>
+      <button id="playerFull" class="pp-round pp-full" title="全屏" aria-label="全屏">⛶</button>
+      <div class="pp-body">
+        <div class="pp-left">
+          <img id="ppCover" class="pp-cover" src="" alt="">
+          <div class="pp-song">
+            <div class="pp-song-main">
+              <div><div id="ppTitle" class="pp-title">未播放</div><div id="ppArtist" class="pp-artist"></div></div>
+              <div class="pp-song-actions">
+                <button id="ppFav" class="pp-fav" title="收藏">♡</button>
+                <button id="ppMore" class="pp-more" title="更多">···</button>
+              </div>
+            </div>
+          </div>
+          <div class="pp-progress">
+            <input id="ppSeek" class="pp-seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
+            <div class="pp-progress-meta"><span id="ppCur" class="pp-time">0:00</span><span id="ppQuality" class="pp-quality">FLAC</span><span id="ppDur" class="pp-time">3:12</span></div>
+          </div>
+          <div class="pp-controls">
+            <button id="ppMode" class="pp-btn" title="循环模式"><span>↻</span></button>
+            <button id="ppPrev" class="pp-btn" title="上一首"><span class="ic-prev"></span></button>
+            <button id="ppPlay" class="pp-btn pp-play" title="播放/暂停"><span class="ic-play"></span></button>
+            <button id="ppNext" class="pp-btn" title="下一首"><span class="ic-next"></span></button>
+            <button id="ppVolBtn" class="pp-btn" title="静音"><span class="ic-vol">♪</span></button>
+          </div>
+        </div>
+        <div class="pp-right">
+          <div id="ppLyrics" class="pp-lyrics"></div>
+        </div>
+      </div>
+      <button id="ppQueueBtn" class="pp-round pp-queue" title="播放列表" aria-label="播放列表">☰</button>
+    </div>
+
+    <!-- 播放列表面板 -->
+    <div id="queuePanel" class="queue-panel hidden">
+      <div class="qp-head">
+        <div class="qp-title">播放列表 <span id="qpCount" class="qp-count">0</span></div>
+        <div class="qp-actions"><button id="qpClear" class="qp-text-btn">清空</button><button id="qpClose" class="qp-close">✕</button></div>
+      </div>
+      <div class="qp-mode" id="qpMode">列表循环 ↻</div>
+      <div id="qpList" class="qp-list"></div>
+    </div>
+  </div>
+
+  <!-- 通用弹出菜单（更多操作） -->
+  <div id="ctxMenu" class="ctx-menu hidden"></div>
+  <!-- 歌曲信息弹窗 -->
+  <div id="songInfoModal" class="modal-mask hidden">
+    <div class="modal-box">
+      <div class="modal-head"><span>歌曲信息</span><button id="songInfoClose" class="modal-close">✕</button></div>
+      <div id="songInfoBody" class="modal-body"></div>
+    </div>
+  </div>
+  <!-- 添加到歌单弹窗 -->
+  <div id="playlistModal" class="modal-mask hidden">
+    <div class="modal-box">
+      <div class="modal-head"><span>添加到歌单</span><button id="playlistModalClose" class="modal-close">✕</button></div>
+      <div class="modal-body">
+        <button id="createPlaylistBtn" class="modal-primary">＋ 新建歌单</button>
+        <div id="playlistOptions" class="playlist-options"></div>
+      </div>
+    </div>
+  </div>
+  <!-- 新建歌单弹窗 -->
+  <div id="newPlaylistModal" class="modal-mask hidden">
+    <div class="modal-box">
+      <div class="modal-head"><span>新建歌单</span><button id="newPlaylistClose" class="modal-close">✕</button></div>
+      <div class="modal-body">
+        <label class="input-label" for="newPlaylistName">歌单名称</label>
+        <input id="newPlaylistName" class="text-input" placeholder="请输入歌单名称" autocomplete="off">
+        <div class="modal-actions"><button id="newPlaylistCancel" class="modal-secondary">取消</button><button id="newPlaylistConfirm" class="modal-primary">确定</button></div>
+      </div>
+    </div>
+  </div>
+  <!-- 播放器样式设置弹窗 -->
+  <div id="playerSettingsModal" class="modal-mask hidden">
+    <div class="modal-box">
+      <div class="modal-head"><span>播放器样式设置</span><button id="playerSettingsClose" class="modal-close">✕</button></div>
+      <div class="modal-body">
+        <label class="setting-row"><span>音频频谱</span><input id="settingSpectrum" type="checkbox"></label>
+      </div>
+    </div>
+  </div>
+
+  <audio id="audio"></audio>
+  <div id="toast" class="toast"></div>
+  <script src="app.js"></script>
+</body>
+</html>

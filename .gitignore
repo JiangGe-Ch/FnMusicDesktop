@@ -1,0 +1,25 @@
+# 依赖
+node_modules/
+
+# 打包产物
+dist/
+*.exe
+*.blockmap
+builder-debug.yml
+
+# 开发期调试脚本与截图（含本地账号、内网地址等敏感信息）
+tools/
+
+# 临时备份文件
+*.bak
+*.tmp
+
+# 运行时配置与缓存
+*.log
+.env
+.env.*
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/
