@@ -1,0 +1,36 @@
+# GitHub Actions: 从 Gitee 自动同步 main 分支到 GitHub
+# 触发: 每天 UTC 02:00 (北京时间 10:00) + 手动触发
+#
+# 同步方向: Gitee (主仓库) -> GitHub (镜像)
+# 说明:
+#   - Gitee 为公开仓库，拉取无需 token；推送到 GitHub 使用内置 GITHUB_TOKEN
+#   - 只同步 main 分支，不覆盖 tags，避免 GitHub Release 的 tag 被删除
+#   - 日常请以 Gitee 为主推送，GitHub 会自动跟随
+
+name: Sync from Gitee
+
+on:
+  schedule:
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone Gitee repository
+        run: git clone --branch main --single-branch https://gitee.com/jiang-mingyu/fnmusic-local-client.git repo
+
+      - name: Verify upstream HEAD
+        run: git -C repo log -1 --oneline
+
+      - name: Push to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cd repo
+          git remote add github "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git"
+          git push --force github main
