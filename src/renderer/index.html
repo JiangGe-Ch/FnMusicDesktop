@@ -29,11 +29,11 @@
       <div class="login-form">
         <div class="form-title">登录到你的音乐库</div>
         <label>服务器地址</label>
-        <input id="serverInput" type="text" placeholder="IP / IPv6 / 域名，如 192.168.1.10:5667" autocomplete="off">
+        <input id="serverInput" type="text" placeholder="IP / IPv6 / 域名，如 192.168.1.10（默认 5667 端口）" autocomplete="off">
         <label>用户名</label>
-        <input id="userInput" type="text" placeholder="请输入用户名" autocomplete="username">
+        <input id="userInput" type="text" placeholder="请输入用户名" autocomplete="off">
         <label>密码</label>
-        <input id="passInput" type="password" placeholder="请输入密码" autocomplete="current-password">
+        <input id="passInput" type="password" placeholder="请输入密码" autocomplete="off">
         <div class="login-actions">
           <label class="remember"><input id="rememberCheck" type="checkbox" checked> 记住登录</label>
           <button id="loginBtn" class="btn-primary">登录</button>
@@ -47,30 +47,30 @@
   <!-- 主界面 -->
   <div id="app" class="app hidden">
     <aside class="sidebar" id="sidebar">
-      <div class="side-brand"><span class="side-logo">♫</span><span>FnMusic</span><span class="unofficial-badge">非官方</span></div>
+      <div class="side-brand"><span class="side-logo">♫</span><span class="nav-text">FnMusic</span><span class="unofficial-badge">非官方</span></div>
       <nav class="nav">
         <div class="nav-group">
-          <div class="nav-item active" data-view="home"><span class="nav-ico">⌂</span>首页</div>
-          <div class="nav-item" data-view="favorite"><span class="nav-ico">♥</span>收藏</div>
-          <div class="nav-item" data-view="recent"><span class="nav-ico">◷</span>最近</div>
-          <div class="nav-item" data-view="album"><span class="nav-ico">▦</span>专辑</div>
-          <div class="nav-item" data-view="artist"><span class="nav-ico">♙</span>歌手</div>
-          <div class="nav-item" data-view="genre"><span class="nav-ico">♫</span>风格</div>
+          <div class="nav-item active" data-view="home"><span class="nav-ico">⌂</span><span class="nav-text">首页</span></div>
+          <div class="nav-item" data-view="favorite"><span class="nav-ico">♥</span><span class="nav-text">收藏</span></div>
+          <div class="nav-item" data-view="recent"><span class="nav-ico">◷</span><span class="nav-text">最近</span></div>
+          <div class="nav-item" data-view="album"><span class="nav-ico">▦</span><span class="nav-text">专辑</span></div>
+          <div class="nav-item" data-view="artist"><span class="nav-ico">♙</span><span class="nav-text">歌手</span></div>
+          <div class="nav-item" data-view="genre"><span class="nav-ico">♫</span><span class="nav-text">风格</span></div>
         </div>
-        <div class="nav-group-title">音乐库</div>
+        <div class="nav-group-title"><span class="nav-text">音乐库</span></div>
         <div class="nav-group">
-          <div class="nav-item" data-view="library"><span class="nav-ico">☰</span>音乐库</div>
-          <div class="nav-item" data-view="folder"><span class="nav-ico">▤</span>文件夹</div>
+          <div class="nav-item" data-view="library"><span class="nav-ico">☰</span><span class="nav-text">音乐库</span></div>
+          <div class="nav-item" data-view="folder"><span class="nav-ico">▤</span><span class="nav-text">文件夹</span></div>
         </div>
-        <div class="nav-group-title">歌单 <button id="addPlaylistNav" class="nav-add" title="新建歌单">＋</button></div>
+        <div class="nav-group-title"><span class="nav-text">歌单</span> <button id="addPlaylistNav" class="nav-add" title="新建歌单">＋</button></div>
         <div class="nav-group" id="playlistNav">
-          <div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span>全部歌单</div>
+          <div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span><span class="nav-text">全部歌单</span></div>
         </div>
       </nav>
       <div class="side-footer">
-        <button id="lyricToggleBtn" class="side-btn">◉ 桌面歌词</button>
-        <button id="collapseBtn" class="side-btn side-collapse">‹ 收起</button>
-        <button id="logoutBtn" class="side-btn">退出登录</button>
+        <button id="lyricToggleBtn" class="side-btn"><span class="nav-ico">◉</span><span class="nav-text">桌面歌词</span></button>
+        <button id="collapseBtn" class="side-btn side-collapse"><span class="nav-ico">‹</span><span class="nav-text">收起</span></button>
+        <button id="logoutBtn" class="side-btn"><span class="nav-ico">⏻</span><span class="nav-text">退出登录</span></button>
       </div>
     </aside>
 
@@ -139,7 +139,7 @@
     <!-- 播放页（参考 web 端全屏显示覆盖层） -->
     <div id="playerPage" class="player-page hidden">
       <div id="playerBg" class="player-bg"></div>
-      <button id="playerClose" class="pp-round pp-close" title="收起" aria-label="收起">⌄</button>
+      <button id="playerClose" class="pp-round pp-close" title="收起" aria-label="收起"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
       <button id="playerFull" class="pp-round pp-full" title="全屏" aria-label="全屏">⛶</button>
       <div class="pp-body">
         <div class="pp-left">
@@ -219,6 +219,34 @@
       <div class="modal-head"><span>播放器样式设置</span><button id="playerSettingsClose" class="modal-close">✕</button></div>
       <div class="modal-body">
         <label class="setting-row"><span>音频频谱</span><input id="settingSpectrum" type="checkbox"></label>
+      </div>
+    </div>
+  </div>
+
+  <!-- 退出登录确认：使用自绘弹窗，避免原生 confirm 破坏 Electron 输入框焦点 -->
+  <div id="logoutModal" class="modal-mask hidden">
+    <div class="modal-box">
+      <div class="modal-head"><span>退出登录</span><button id="logoutModalClose" class="modal-close">✕</button></div>
+      <div class="modal-body">
+        <p style="font-size:13px;color:var(--text-2);margin:0">确定要退出登录吗？</p>
+        <div class="modal-actions">
+          <button id="logoutCancel" class="modal-secondary">取消</button>
+          <button id="logoutConfirm" class="modal-primary">退出登录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用确认弹窗（删除歌单 / 移除歌曲等） -->
+  <div id="confirmModal" class="modal-mask hidden">
+    <div class="modal-box">
+      <div class="modal-head"><span id="confirmTitle">确认</span><button id="confirmModalClose" class="modal-close">✕</button></div>
+      <div class="modal-body">
+        <p id="confirmText" style="font-size:13px;color:var(--text-2);margin:0"></p>
+        <div class="modal-actions">
+          <button id="confirmCancel" class="modal-secondary">取消</button>
+          <button id="confirmOk" class="modal-primary">确定</button>
+        </div>
       </div>
     </div>
   </div>

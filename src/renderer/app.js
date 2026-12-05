@@ -3,7 +3,7 @@ const $ = id => document.getElementById(id);
 const api = window.fnmusic;
 
 const state = {
-  server: '', token: '', user: null,
+  server: '', token: '', user: null, accountKey: '',
   view: 'library', searchTab: 'track', searchQuery: '',
   queue: [], index: -1, playing: false,
   mode: 'loop', // loop | single | shuffle
@@ -49,11 +49,19 @@ function bindWindowDrag() {
   const zones = [
     () => $('loginPage') && !$('loginPage').classList.contains('hidden') ? document.querySelector('.login-brand') : null,
     () => document.querySelector('.side-brand'),
-    () => document.querySelector('.topbar')
+    () => document.querySelector('.topbar'),
+    () => state.playerOpen && !$('playerPage').classList.contains('hidden') ? $('playerPage') : null
   ];
   const isDragTarget = e => {
     if (e.target.closest('button, input, .topbar-search, .tb-btn')) return false;
-    return zones.some(z => { const el = z(); return el && (el === e.target || el.contains(e.target)); });
+    return zones.some(z => {
+      const el = z();
+      if (!el) return false;
+      // 播放页只在顶部 90px 空白处可拖（按钮已在上面排除），
+      // 避免拖动封面、歌词和进度条区域
+      if (el.id === 'playerPage') return e.clientY - el.getBoundingClientRect().top < 90;
+      return el === e.target || el.contains(e.target);
+    });
   };
   document.addEventListener('mousedown', e => {
     if (e.button !== 0 || !isDragTarget(e)) return;
@@ -96,27 +104,37 @@ let loginTouched = false;
   el.addEventListener('keydown', () => { loginTouched = true; });
 });
 
+/* 恢复登录表单：启动时和每次退出登录后都调用。
+   注意 autocomplete=off，避免浏览器自动填充提前触发 input 事件把 loginTouched 置真，
+   否则保存的用户名会被跳过恢复。 */
+async function restoreLoginForm() {
+  const saved = await api.configGet('server', null);
+  const savedPass = await api.configGet('password', '');
+  const remember = await api.configGet('remember', true);
+  if (!loginTouched) {
+    if (saved?.url) $('serverInput').value = saved.url;
+    if (saved?.username) $('userInput').value = saved.username;
+    $('passInput').value = remember ? (savedPass || '') : '';
+  }
+  $('rememberCheck').checked = remember;
+  loginTouched = false; // 清除自动填充等遗留标记
+}
+
 async function init() {
   bindTitlebar();
   $('pbCover').src = DEFAULT_COVER; // 未播放时显示默认封面，避免破损图标
   state.proxyPort = await api.proxyPort();
-  const saved = await api.configGet('server', null);
-  // 仅在用户尚未输入时恢复保存的账号，避免覆盖用户正在输入的内容
-  if (!loginTouched && saved?.url) $('serverInput').value = saved.url;
-  if (!loginTouched && saved?.username) $('userInput').value = saved.username;
-  const savedPass = await api.configGet('password', '');
-  if (!loginTouched && savedPass) $('passInput').value = savedPass;
-  const remember = await api.configGet('remember', true);
-  $('rememberCheck').checked = remember;
+  await restoreLoginForm();
 
   api.on('session:restored', s => {
     state.server = s.url; state.token = s.token; state.user = s.user;
+    state.accountKey = s.accountKey || s.user?.id || s.user?.name || '';
     if (s.token) enterApp();
   });
   api.on('media:playpause', () => togglePlay());
   api.on('media:next', () => next());
   api.on('media:prev', () => prev());
-  api.on('lyric:hidden', () => { $('pbLyric').classList.remove('on'); $('lyricToggleBtn').textContent = '◉ 桌面歌词'; });
+  api.on('lyric:hidden', () => { $('pbLyric').classList.remove('on'); $('lyricToggleBtn').querySelector('.nav-text').textContent = '桌面歌词'; });
 }
 
 $('loginBtn').onclick = async () => {
@@ -129,7 +147,8 @@ $('loginBtn').onclick = async () => {
   try {
     const data = await api.login(server, user, pass);
     state.server = server.replace(/\/+$/, ''); state.token = data.userToken; state.user = data.user;
-    await api.configSet('server', { url: state.server, token: state.token, user: data.user });
+    state.accountKey = data.user?.id || data.user?.name || user;
+    await api.configSet('server', { url: state.server, token: state.token, user: data.user, accountKey: state.accountKey });
     await api.configSet('username', user);
     await api.configSet('password', $('rememberCheck').checked ? pass : '');
     await api.configSet('remember', $('rememberCheck').checked);
@@ -140,13 +159,113 @@ $('loginBtn').onclick = async () => {
 function showLoginError(msg) { $('loginError').textContent = msg; }
 $('passInput').onkeydown = e => { if (e.key === 'Enter') $('loginBtn').click(); };
 
-function logout() {
-  audio.pause(); state.token = ''; state.queue = [];
-  api.configSet('server', { url: state.server, token: '', user: null });
-  $('app').classList.add('hidden'); $('loginPage').classList.remove('hidden');
+/* ===== 播放状态按账号持久化 =====
+   每个账号保存自己的播放队列/当前曲目/进度，换账号各记各的：
+   - 退出登录时保存快照；再次登录同一账号时恢复显示并可续播
+   - 换账号登录时读取该账号自己的快照（没有则留空） */
+function playbackKey(key) { return 'playback:' + (key || state.accountKey || 'anonymous'); }
+
+async function savePlaybackState() {
+  if (!state.accountKey) return;
+  const t = state.queue[state.index];
+  if (!t) { await api.configSet(playbackKey(), null); return; }
+  await api.configSet(playbackKey(), {
+    queue: state.queue,
+    index: state.index,
+    currentGuid: state.currentGuid,
+    currentTime: audio.currentTime || 0,
+    volume: state.volume,
+    mode: state.mode,
+    title: t.title,
+    artist: artists(t),
+    coverId: t.coverId
+  });
 }
 
-function enterApp() {
+async function restorePlaybackState() {
+  if (!state.accountKey) { resetPlayer(); return; }
+  const saved = await api.configGet(playbackKey(), null);
+  if (!saved || !Array.isArray(saved.queue) || !saved.queue.length ||
+      saved.index < 0 || saved.index >= saved.queue.length) { resetPlayer(); return; }
+
+  state.queue = saved.queue;
+  state.index = saved.index;
+  state.currentGuid = saved.currentGuid || saved.queue[saved.index]?.guid || '';
+  state.playing = false;
+  state.lyrics = []; state.lyricIndex = -1;
+  if (typeof saved.volume === 'number') state.volume = saved.volume;
+  if (saved.mode) state.mode = saved.mode;
+
+  const t = state.queue[state.index];
+  $('pbTitle').textContent = saved.title || t.title || '';
+  $('pbArtist').textContent = saved.artist || artists(t);
+  $('ppTitle').textContent = saved.title || t.title || '';
+  $('ppArtist').textContent = saved.artist || artists(t);
+  $('pbCover').onerror = () => { $('pbCover').onerror = null; $('pbCover').src = DEFAULT_COVER; };
+  $('pbCover').src = coverUrl(t.coverId ?? saved.coverId, 120);
+  setCover($('ppCover'), t.coverId ?? saved.coverId, 600, DEFAULT_COVER);
+  updatePlayerBg(t);
+  const pos = saved.currentTime || 0;
+  ['pbCur', 'ppCur'].forEach(id => { $(id).textContent = fmtTime(pos); });
+  ['pbDur', 'ppDur'].forEach(id => { $(id).textContent = '0:00'; });
+  ['pbSeek', 'ppSeek'].forEach(id => { $(id).value = 0; });
+  setVolume(state.volume);
+  syncPlayIcons();
+  syncRowHighlight();
+  syncFavButtons();
+  pushPlayerState();
+  updateMediaMetadata(t);
+  // 设置音源但不自动播放；用户点播放即从保存进度续播
+  audio.removeAttribute('src'); audio.load();
+  audio.src = streamUrl(t.guid);
+  audio.addEventListener('loadedmetadata', function seekOnce() {
+    audio.removeEventListener('loadedmetadata', seekOnce);
+    try { if (pos > 1 && isFinite(audio.duration)) audio.currentTime = Math.min(pos, audio.duration - 1); } catch {}
+  });
+  loadLyrics(t);
+}
+
+/* 账号切换/退出时彻底复位播放栏，避免上一账号歌曲残留却无法播放 */
+function resetPlayer() {
+  audio.pause();
+  audio.removeAttribute('src');
+  audio.load();
+  playFailCount = 0;
+  Object.assign(state, { queue: [], index: -1, playing: false, currentGuid: '', lyrics: [], lyricIndex: -1 });
+  $('pbTitle').textContent = '未播放';
+  $('pbArtist').textContent = '';
+  $('pbCover').src = DEFAULT_COVER;
+  $('ppTitle').textContent = '未播放';
+  $('ppArtist').textContent = '';
+  $('ppCover').src = DEFAULT_COVER;
+  ['pbCur', 'pbDur', 'ppCur', 'ppDur'].forEach(id => { $(id).textContent = '0:00'; });
+  ['pbSeek', 'ppSeek'].forEach(id => { $(id).value = 0; });
+  $('pbLyric').classList.remove('on');
+  syncPlayIcons();
+  syncRowHighlight();
+  syncFavButtons();
+  pushPlayerState();
+  if (state.playerOpen) closePlayerPage();
+}
+
+async function logout() {
+  await savePlaybackState(); // 先保存当前账号的播放状态，再清空
+  resetPlayer(); state.token = '';
+  // 复位所有临时 UI 状态：残留的遮罩 / 全屏 / 搜索页闭包会吞掉登录页输入
+  await closePlayerPage();
+  hideCtxMenu();
+  ['songInfoModal', 'newPlaylistModal', 'playlistModal', 'playerSettingsModal', 'queuePanel'].forEach(id => $(id)?.classList.add('hidden'));
+  bindGlobalSearch();
+  await api.configSet('server', { url: state.server, token: '', user: null });
+  $('app').classList.add('hidden'); $('loginPage').classList.remove('hidden');
+  await restoreLoginForm();
+  setTimeout(() => $('serverInput').focus(), 60);
+}
+
+async function enterApp() {
+  // 按账号恢复播放状态（无快照则复位为空）；不再无条件重置
+  savePlaybackState._last = 0;
+  await restorePlaybackState();
   $('loginPage').classList.add('hidden'); $('app').classList.remove('hidden');
   $('userLabel').textContent = state.user?.name || '';
   $('serverInput').value = state.server;
@@ -167,7 +286,7 @@ document.querySelectorAll('.sidebar .nav-item').forEach(el => {
 async function renderSidebarPlaylists() {
   const box = $('playlistNav');
   if (!box) return;
-  box.innerHTML = '<div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span>全部歌单</div>';
+  box.innerHTML = '<div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span><span class="nav-text">全部歌单</span></div>';
   box.querySelector('.nav-item').onclick = e => { activateNav(e.currentTarget); loadView('playlist'); };
   try {
     const r = await call('playlistList', [1, 200]);
@@ -182,7 +301,13 @@ async function renderSidebarPlaylists() {
   } catch {}
 }
 
-$('collapseBtn').onclick = () => $('sidebar').classList.toggle('collapsed');
+$('collapseBtn').onclick = () => {
+  const collapsed = $('sidebar').classList.toggle('collapsed');
+  const ico = $('collapseBtn').querySelector('.nav-ico');
+  const txt = $('collapseBtn').querySelector('.nav-text');
+  ico.textContent = collapsed ? '›' : '‹';
+  txt.textContent = collapsed ? '展开' : '收起';
+};
 if ($('addPlaylistNav')) $('addPlaylistNav').onclick = e => {
   e.stopPropagation();
   pendingAddGuid = null;
@@ -201,8 +326,13 @@ function doGlobalSearch() {
   const nav = document.querySelector('.sidebar .nav-item[data-view="search"]');
   if (nav) nav.classList.add('active');
 }
-if ($('globalSearchBtn')) $('globalSearchBtn').onclick = doGlobalSearch;
-if ($('globalSearch')) $('globalSearch').onkeydown = e => { if (e.key === 'Enter') doGlobalSearch(); };
+/* 搜索框事件统一入口：默认跳搜索页；搜索页内改为 doSearch。
+   loadView/logout 必须恢复默认绑定，否则残留闭包会导致输入框异常。 */
+function bindGlobalSearch(handler = doGlobalSearch) {
+  if ($('globalSearchBtn')) $('globalSearchBtn').onclick = handler;
+  if ($('globalSearch')) $('globalSearch').onkeydown = e => { if (e.key === 'Enter') handler(); };
+}
+bindGlobalSearch();
 
 const TITLES = { home: '首页', library: '音乐库', search: '搜索', favorite: '收藏', recent: '最近', album: '专辑', artist: '歌手', genre: '风格', folder: '文件夹', playlist: '歌单', detail: '详情' };
 
@@ -214,11 +344,7 @@ async function loadView(view, detail) {
   const isSearch = view === 'search';
   document.querySelector('.topbar-search')?.classList.toggle('expanded', isSearch);
   document.querySelector('.topbar')?.classList.toggle('search-mode', isSearch);
-  if (!isSearch) {
-    // 非搜索页恢复全局搜索默认行为，避免残留搜索页闭包
-    if ($('globalSearchBtn')) $('globalSearchBtn').onclick = doGlobalSearch;
-    if ($('globalSearch')) $('globalSearch').onkeydown = e => { if (e.key === 'Enter') doGlobalSearch(); };
-  }
+  if (!isSearch) bindGlobalSearch();
   const c = $('content'); c.innerHTML = '<div class="empty">加载中...</div>';
   try {
     if (view === 'home') await renderHome(c);
@@ -348,11 +474,16 @@ function renderCards(container, list, type) {
   container.innerHTML = list.map((it, i) => `
     <div class="card" data-i="${i}">
       <img src="${coverUrl(it.coverId, 300)}" onerror="this.style.opacity=0">
+      ${type === 'playlist' ? `<span class="card-more" data-i="${i}" title="歌单管理">···</span>` : ''}
       <div class="name">${esc(it.name)}</div>
       <div class="sub">${esc((it.artists || []).map(a => a.name).join(' / ') || (it.trackCount != null ? it.trackCount + ' 首' : ''))}</div>
     </div>`).join('');
   container.querySelectorAll('.card').forEach(el => {
-    el.onclick = () => loadView('detail', { kind: type, guid: list[+el.dataset.i].guid, title: list[+el.dataset.i].name });
+    el.onclick = e => {
+      const more = e.target.closest('.card-more');
+      if (more) { e.stopPropagation(); openPlaylistMenu(list[+more.dataset.i], more); return; }
+      loadView('detail', { kind: type, guid: list[+el.dataset.i].guid, title: list[+el.dataset.i].name });
+    };
   });
 }
 
@@ -370,7 +501,7 @@ function trackTableHTML(list) {
     </div>`).join('')}</div>`;
 }
 
-function bindTrackRows(container, list) {
+function bindTrackRows(container, list, playlistGuid) {
   container.querySelectorAll('.track-row').forEach(row => {
     const track = list[+row.dataset.i];
     // 高亮当前播放曲目（按 guid，随机/列表顺序无关）
@@ -378,7 +509,7 @@ function bindTrackRows(container, list) {
     // 单击即播放（收藏按钮除外）
     row.onclick = e => {
       if (e.target.classList.contains('t-fav')) { e.stopPropagation(); toggleFavorite(track, e.target); return; }
-      if (e.target.closest('.t-more')) { e.stopPropagation(); openTrackMenu(track, e.target, list); return; }
+      if (e.target.closest('.t-more')) { e.stopPropagation(); openTrackMenu(track, e.target, list, playlistGuid); return; }
       state.queue = list; playIndex(+row.dataset.i);
     };
   });
@@ -405,12 +536,12 @@ function renderSearch(c) {
   c.querySelectorAll('.tab').forEach(t => t.onclick = () => { state.searchTab = t.dataset.tab; renderSearch(c); });
   if (initial) doSearch();
   // 全局搜索框在搜索页回车/点击时直接刷新结果，不再重复 loadView
-  if ($('globalSearch')) $('globalSearch').onkeydown = e => { if (e.key === 'Enter') doSearch(); };
-  if ($('globalSearchBtn')) $('globalSearchBtn').onclick = doSearch;
+  bindGlobalSearch(doSearch);
 }
 
 async function renderDetail(c, detail) {
   const { kind, guid } = detail;
+  const isPlaylist = kind === 'playlist';
   const methodMap = {
     album: ['albumDetail', 'tracksOfAlbum', [guid, 1, 100]],
     artist: ['artistDetail', 'tracksOfArtist', [guid, 1, 100]],
@@ -426,11 +557,12 @@ async function renderDetail(c, detail) {
   c.innerHTML = `<div class="hero"><div style="display:flex;gap:20px;align-items:center">
       ${coverId ? `<img src="${coverUrl(coverId, 180)}" style="width:180px;height:180px;border-radius:12px;object-fit:cover;background:#2c2838">` : `<div class="genre-art big" style="width:180px;height:180px;border-radius:12px">♫</div>`}
       <div><h3>${esc(d.name || detail.title)}</h3><p>${esc(sub)}</p><p>${list.length} 首歌曲</p></div></div>
-      <div class="hero-actions"><button class="play-all" id="playAll">▶ 播放全部</button><button class="play-shuffle" id="playShuffle">⤨ 随机</button></div></div>
+      <div class="hero-actions"><button class="play-all" id="playAll">▶ 播放全部</button><button class="play-shuffle" id="playShuffle">⤨ 随机</button>${isPlaylist ? '<button class="play-shuffle" id="deletePlaylistBtn">🗑 删除歌单</button>' : ''}</div></div>
       ${list.length ? trackTableHTML(list) : '<div class="empty">暂无歌曲</div>'}`;
   $('playAll').onclick = () => { state.queue = list; playIndex(0); };
   $('playShuffle').onclick = () => { state.queue = [...list].sort(() => Math.random() - .5); playIndex(0); };
-  if (list.length) bindTrackRows(c, list);
+  if (isPlaylist) $('deletePlaylistBtn').onclick = () => askConfirm('删除歌单', `确定删除「${d.name || detail.title}」吗？此操作不可恢复。`, () => deletePlaylist({ guid, name: d.name || detail.title }), '删除');
+  if (list.length) bindTrackRows(c, list, isPlaylist ? guid : null);
 }
 
 // ============ 播放 ============
@@ -684,9 +816,52 @@ function showCtxMenu(items, x, y) {
   });
 }
 function hideCtxMenu() { $('ctxMenu').classList.add('hidden'); }
+
+/* 通用确认弹窗：不使用原生 confirm（Electron 中会破坏输入框焦点） */
+let confirmCallback = null;
+function askConfirm(title, text, onOk, okLabel = '确定') {
+  $('confirmTitle').textContent = title;
+  $('confirmText').textContent = text;
+  $('confirmOk').textContent = okLabel;
+  confirmCallback = onOk;
+  $('confirmModal').classList.remove('hidden');
+  setTimeout(() => $('confirmOk').focus(), 30);
+}
+function closeConfirm() { $('confirmModal').classList.add('hidden'); confirmCallback = null; }
+$('confirmModalClose').onclick = $('confirmCancel').onclick = closeConfirm;
+$('confirmOk').onclick = async () => {
+  const cb = confirmCallback; closeConfirm();
+  if (cb) await cb();
+};
+
+/* 歌单管理：按飞牛 API 实际能力提供删除歌单（Web 端无重命名接口） */
+async function deletePlaylist(p) {
+  try {
+    await call('deletePlaylist', [p.guid]);
+    toast('已删除歌单「' + p.name + '」');
+    await renderSidebarPlaylists();
+    if (state.view === 'detail' && state.detail?.guid === p.guid) loadView('playlist');
+    else loadView(state.view, state.detail);
+  } catch (e) { toast('删除失败：' + (e.message || '')); }
+}
+function openPlaylistMenu(p, anchor) {
+  const r = anchor.getBoundingClientRect();
+  showCtxMenu([
+    { label: '删除歌单', icon: '🗑', run: () => askConfirm('删除歌单', `确定删除「${p.name}」吗？此操作不可恢复。`, () => deletePlaylist(p), '删除') }
+  ], r.left, r.bottom + 6);
+}
+async function removeTrackFromPlaylist(guid, track) {
+  try {
+    await call('removeTracksFromPlaylist', [guid, [track.guid]]);
+    toast('已从歌单移除「' + (track.title || '') + '」');
+    await renderSidebarPlaylists();
+    loadView('detail', { kind: 'playlist', guid, title: state.detail?.title || '歌单' });
+  } catch (e) { toast('移除失败：' + (e.message || '')); }
+}
+
 document.addEventListener('click', e => {
   // 菜单触发按钮自身不触发关闭（否则打开瞬间被冒泡的全局监听器关掉）
-  if (e.target.closest('#ctxMenu, #pbMore, #ppMore, .t-more')) return;
+  if (e.target.closest('#ctxMenu, #pbMore, #ppMore, .t-more, .card-more')) return;
   hideCtxMenu();
 });
 document.addEventListener('wheel', hideCtxMenu, { passive: true });
@@ -694,7 +869,7 @@ document.addEventListener('wheel', hideCtxMenu, { passive: true });
 // 当前播放曲目或指定曲目
 function menuTrack(t) { return t || state.queue[state.index] || null; }
 
-function openTrackMenu(track, anchor, rowList) {
+function openTrackMenu(track, anchor, rowList, playlistGuid) {
   const t = menuTrack(track); if (!t) return;
   const list = rowList || (state.queue.length ? state.queue : [t]);
   const atList = list.findIndex(x => x.guid === t.guid);
@@ -706,6 +881,7 @@ function openTrackMenu(track, anchor, rowList) {
     { sep: true },
     { label: t.isFavorite ? '取消收藏' : '收藏', icon: '♥', run: () => toggleFavorite(t, null) },
     { label: '添加到歌单', icon: '⊞', run: () => showAddToPlaylist(t) },
+    ...(playlistGuid ? [{ sep: true }, { label: '从此歌单移除', icon: '⊖', run: () => removeTrackFromPlaylist(playlistGuid, t) }] : []),
     { sep: true },
     { label: '查看专辑', icon: '▦', run: () => t.album?.guid ? loadView('detail', { kind: 'album', guid: t.album.guid, title: t.album.name || '专辑' }) : toast('无专辑信息') },
     { label: '查看歌手', icon: '♙', run: () => t.artists?.[0]?.guid ? loadView('detail', { kind: 'artist', guid: t.artists[0].guid, title: t.artists[0].name }) : toast('无歌手信息') },
@@ -842,6 +1018,8 @@ document.addEventListener('keydown', e => {
     if (!$('newPlaylistModal').classList.contains('hidden')) { $('newPlaylistModal').classList.add('hidden'); return; }
     if (!$('playlistModal').classList.contains('hidden')) { $('playlistModal').classList.add('hidden'); return; }
     if (!$('playerSettingsModal').classList.contains('hidden')) { $('playerSettingsModal').classList.add('hidden'); return; }
+    if (!$('logoutModal').classList.contains('hidden')) { $('logoutModal').classList.add('hidden'); return; }
+    if (!$('confirmModal').classList.contains('hidden')) { closeConfirm(); return; }
     if (!$('queuePanel').classList.contains('hidden')) $('queuePanel').classList.add('hidden');
     else if (state.playerOpen) closePlayerPage();
   }
@@ -878,6 +1056,11 @@ audio.ontimeupdate = () => {
     pushPlayerState();
   }
   api.sendLyricPosition({ time: audio.currentTime, index: idx });
+  // 节流保存进度（每 5 秒），覆盖直接关窗等非正常退出；正常退出由 logout 保存最新值
+  if (state.queue.length && state.index >= 0 && audio.currentTime - (savePlaybackState._last || 0) >= 5) {
+    savePlaybackState._last = audio.currentTime;
+    savePlaybackState();
+  }
 };
 function syncPlayIcons() {
   ['pbPlay', 'ppPlay'].forEach(id => {
@@ -890,6 +1073,8 @@ audio.onplay = () => { state.playing = true; syncPlayIcons(); syncRowHighlight()
 audio.onpause = () => { state.playing = false; syncPlayIcons(); pushPlayerState(); };
 audio.onended = () => { if (state.mode === 'single') { audio.currentTime = 0; audio.play(); } else next(); };
 audio.onerror = () => {
+  // 账号切换时清空 src 会触发 error，此时队列已空，直接忽略
+  if (!state.queue.length) return;
   // 服务端部分曲目源文件失效，自动跳到下一首；全队列失败则停止
   playFailCount++;
   if (playFailCount >= state.queue.length) {
@@ -929,12 +1114,18 @@ async function toggleDesktopLyric() {
   const visible = await api.lyricVisible();
   await api.toggleLyric(!visible);
   $('pbLyric').classList.toggle('on', !visible);
-  $('lyricToggleBtn').textContent = !visible ? '◉ 关闭桌面歌词' : '◉ 桌面歌词';
+  $('lyricToggleBtn').querySelector('.nav-text').textContent = !visible ? '关闭桌面歌词' : '桌面歌词';
   if (!visible) setTimeout(pushPlayerState, 300);
 }
 $('pbLyric').onclick = toggleDesktopLyric;
 $('lyricToggleBtn').onclick = toggleDesktopLyric;
 
-$('logoutBtn').onclick = () => { if (confirm('确定退出登录？')) logout(); };
+// 不用原生 confirm：Electron 中原生模态对话框会导致后续输入框无法聚焦
+$('logoutBtn').onclick = () => $('logoutModal').classList.remove('hidden');
+$('logoutModalClose').onclick = $('logoutCancel').onclick = () => $('logoutModal').classList.add('hidden');
+$('logoutConfirm').onclick = async () => {
+  $('logoutModal').classList.add('hidden');
+  await logout();
+};
 
 init();

@@ -89,6 +89,10 @@ function normalizeServer(input) {
   }
   if (!host || (port && !/^\d+$/.test(port))) return '';
 
+  // 未显式指定端口时默认走飞牛音乐服务端口 5667，
+  // 这样只输入 IP / IPv6 / 域名即可登录
+  if (!port) port = '5667';
+
   if (!proto) {
     if (port === '5666' || port === '5667') proto = 'https';
     else if (/^\d{1,3}(\.\d{1,3}){3}$/.test(host)) proto = 'http';
