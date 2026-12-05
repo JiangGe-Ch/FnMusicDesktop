@@ -1,4 +1,4 @@
-# FnMusic Local Client
+# FnMusicDesktop
 
 > 一个非官方的飞牛音乐客户端，基于 Electron。直接调用飞牛音乐 Web API，提供与 Web 端相近的浏览体验，并额外支持桌面歌词、全局快捷键与系统托盘。
 
@@ -39,7 +39,7 @@
 ## 📁 目录结构
 
 ```
-fnmusic-local-client/
+FnMusicDesktop/
 ├── src/
 │   ├── main/           # 主进程：API 客户端、IPC、窗口/托盘/媒体键、本地代理
 │   │   ├── api.js      # 飞牛音乐 API 封装 + authx 签名
@@ -85,7 +85,7 @@ npm start
 ### 打包
 
 ```bash
-npm run dist       # 生成 dist/fnmusic-local-client-1.0.0-x64-setup.exe
+npm run dist       # 生成 dist/FnMusicDesktop-1.0.0-x64-setup.exe
 npm run dist:dir   # 仅生成免安装目录
 ```
 

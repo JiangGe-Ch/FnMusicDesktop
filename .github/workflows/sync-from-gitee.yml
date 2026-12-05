@@ -22,7 +22,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Clone Gitee repository
-        run: git clone --branch main --single-branch https://gitee.com/jiang-mingyu/fnmusic-local-client.git repo
+        run: git clone --branch main --single-branch https://gitee.com/jiang-mingyu/FnMusicDesktop.git repo
 
       - name: Verify upstream HEAD
         run: git -C repo log -1 --oneline

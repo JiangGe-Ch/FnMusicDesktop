@@ -1,5 +1,5 @@
 {
-  "name": "fnmusic-local-client",
+  "name": "fnmusicdesktop",
   "version": "1.0.0",
   "description": "非官方的飞牛 NAS 音乐桌面客户端 - 桌面歌词版",
   "main": "src/main/index.js",
@@ -20,8 +20,8 @@
   },
   "build": {
     "appId": "com.workbuddy.fnmusic.local",
-    "productName": "FnMusic Local Client",
-    "artifactName": "fnmusic-local-client-${version}-x64-setup.exe",
+    "productName": "FnMusicDesktop",
+    "artifactName": "FnMusicDesktop-${version}-x64-setup.exe",
     "directories": {
       "output": "dist"
     },
@@ -46,7 +46,7 @@
       "language": "2052",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "FnMusic Local Client"
+      "shortcutName": "FnMusicDesktop"
     }
   }
 }

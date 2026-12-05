@@ -1,4 +1,4 @@
-/* FnMusic Local Client - 非官方飞牛 NAS 音乐客户端 · 渲染进程逻辑 */
+/* FnMusicDesktop - 非官方飞牛 NAS 音乐客户端 · 渲染进程逻辑 */
 const $ = id => document.getElementById(id);
 const api = window.fnmusic;
 
