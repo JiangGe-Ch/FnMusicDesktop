@@ -15,6 +15,7 @@ tools/
 *.tmp
 
 # 运行时配置与缓存
+.debug-userdata/
 *.log
 .env
 .env.*

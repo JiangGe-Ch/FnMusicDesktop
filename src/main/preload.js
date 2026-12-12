@@ -21,6 +21,8 @@ contextBridge.exposeInMainWorld('fnmusic', {
   sendPlayerState: state => ipcRenderer.send('player:state', state),
   sendLyricPosition: pos => ipcRenderer.send('lyric:position', pos),
   setLyricLock: locked => ipcRenderer.send('lyric:lock', locked),
+  hoverLyric: interactive => ipcRenderer.send('lyric:hover', interactive),
+  setLyricConfig: cfg => ipcRenderer.send('lyric:config', cfg),
   moveLyric: (dx, dy) => ipcRenderer.send('lyric:move', dx, dy),
   hideLyric: () => ipcRenderer.send('lyric:hide'),
   // 事件监听

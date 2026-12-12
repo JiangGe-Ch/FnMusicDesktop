@@ -64,11 +64,11 @@
         </div>
         <div class="nav-group-title"><span class="nav-text">歌单</span> <button id="addPlaylistNav" class="nav-add" title="新建歌单">＋</button></div>
         <div class="nav-group" id="playlistNav">
-          <div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span><span class="nav-text">全部歌单</span></div>
+          <div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span><span class="nav-text">我的歌单</span></div>
         </div>
       </nav>
       <div class="side-footer">
-        <button id="lyricToggleBtn" class="side-btn"><span class="nav-ico">◉</span><span class="nav-text">桌面歌词</span></button>
+        <button id="settingsBtn" class="side-btn"><span class="nav-ico">⚙</span><span class="nav-text">设置</span></button>
         <button id="collapseBtn" class="side-btn side-collapse"><span class="nav-ico">‹</span><span class="nav-text">收起</span></button>
         <button id="logoutBtn" class="side-btn"><span class="nav-ico">⏻</span><span class="nav-text">退出登录</span></button>
       </div>
@@ -108,12 +108,12 @@
           <div class="pb-track-main">
             <div class="pb-track-line">
               <div class="pb-meta" id="pbOpenPlayer2" title="打开播放页">
-                <div id="pbTitle" class="pb-title">未播放</div>
-                <div id="pbArtist" class="pb-artist"></div>
+                <div class="pb-song-line"><span id="pbTitle" class="pb-title">未播放</span><span id="pbArtist" class="pb-artist"></span></div>
               </div>
               <button id="pbFav" class="pb-mini-btn" title="收藏">♡</button>
               <button id="pbMore" class="pb-mini-btn" title="更多">···</button>
             </div>
+            <div id="pbLyricLine" class="pb-lyric-line hidden" title="当前歌词"></div>
           </div>
           <div class="pb-progress-wrap">
             <input id="pbSeek" class="pb-seek" type="range" min="0" max="1000" value="0" aria-label="播放进度">
@@ -148,6 +148,8 @@
             <div class="pp-song-main">
               <div><div id="ppTitle" class="pp-title">未播放</div><div id="ppArtist" class="pp-artist"></div></div>
               <div class="pp-song-actions">
+                <button id="ppLyricToggle" class="pp-fav pp-lyric-toggle" title="桌面歌词">词</button>
+                <button id="ppLyricStyle" class="pp-fav pp-lyric-style" title="歌词样式">A</button>
                 <button id="ppFav" class="pp-fav" title="收藏">♡</button>
                 <button id="ppMore" class="pp-more" title="更多">···</button>
               </div>
@@ -213,12 +215,26 @@
       </div>
     </div>
   </div>
-  <!-- 播放器样式设置弹窗 -->
+  <!-- 设置弹窗：仅桌面歌词开关（字体相关设置已移至歌词悬浮窗 / 播放页歌词样式入口） -->
   <div id="playerSettingsModal" class="modal-mask hidden">
-    <div class="modal-box">
-      <div class="modal-head"><span>播放器样式设置</span><button id="playerSettingsClose" class="modal-close">✕</button></div>
-      <div class="modal-body">
-        <label class="setting-row"><span>音频频谱</span><input id="settingSpectrum" type="checkbox"></label>
+    <div class="modal-box settings-box">
+      <div class="modal-head"><span>设置</span><button id="playerSettingsClose" class="modal-close">✕</button></div>
+      <div class="modal-body settings-body">
+        <div class="setting-row"><span>显示桌面歌词</span>
+          <button id="settingLyricSwitch" class="switch" role="switch" aria-checked="false" aria-label="显示桌面歌词"><span class="switch-thumb"></span></button>
+        </div>
+        <p class="settings-tip">字体大小、高亮颜色、位置与锁定请在桌面歌词悬浮窗口上调整。</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 播放页歌词样式弹窗：字号 + 高亮颜色 -->
+  <div id="playerLyricStyleModal" class="modal-mask hidden">
+    <div class="modal-box settings-box">
+      <div class="modal-head"><span>歌词样式设置</span><button id="playerLyricStyleClose" class="modal-close">✕</button></div>
+      <div class="modal-body settings-body">
+        <label class="setting-row"><span>歌词字号</span><span class="setting-inline"><input id="ppLyricSize" class="setting-range" type="range" min="12" max="36" value="20"><span id="ppLyricSizeVal" class="setting-val">20</span></span></label>
+        <label class="setting-row"><span>高亮颜色</span><span class="setting-inline"><input id="ppLyricColor" type="color" value="#ffffff"></span></label>
       </div>
     </div>
   </div>

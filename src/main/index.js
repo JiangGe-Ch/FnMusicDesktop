@@ -5,6 +5,10 @@ const { app, BrowserWindow, ipcMain, screen, Tray, Menu, globalShortcut } = requ
 // 飞牛 NAS 局域网自签证书：客户端允许连接（仅用于本地 NAS，请在可信网络使用）
 process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
 app.commandLine.appendSwitch('ignore-certificate-errors');
+// GPU 稳定性：关闭窗口遮挡检测即可；
+// 注意：不要使用 disable-gpu-compositing——软件合成下透明窗口(transparent:true)不会渲染，
+// 会导致桌面歌词窗口"创建了但看不见"。真正的 GPU 崩溃诱因是 CSS color-mix()，已移除。
+app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion');
 const http = require('node:http');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -123,7 +127,11 @@ function createMainWindow() {
 /* 显示主窗口：若已销毁则重建，避免托盘菜单点击 "Object has been destroyed" */
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) createMainWindow();
-  else { mainWindow.show(); mainWindow.focus(); }
+  else {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
 }
 
 function createLyricWindow() {
@@ -148,7 +156,10 @@ function createLyricWindow() {
       nodeIntegration: false
     }
   });
-  lyricWindow.setIgnoreMouseEvents(true, { forward: true });
+  // 默认可交互，用户可直接拖动歌词调整位置；仅"锁定"时鼠标穿透。
+  const locked = !!store.get('lyricLocked', false);
+  lyricWindow.setIgnoreMouseEvents(locked, { forward: true });
+  lyricWindow.setFocusable(!locked);
   lyricWindow.loadFile(path.join(__dirname, '../lyric/lyric.html'));
   lyricWindow.on('closed', () => { lyricWindow = null; refreshTrayMenu(); });
 }
@@ -248,18 +259,37 @@ function registerIPC() {
   ipcMain.on('player:state', (_, state) => { lyricWindow?.webContents.send('player:state', state); });
   ipcMain.on('lyric:position', (_, pos) => { lyricWindow?.webContents.send('lyric:position', pos); });
   ipcMain.on('lyric:lock', (_, locked) => {
+    store.set('lyricLocked', !!locked);
     if (!lyricWindow) return;
-    lyricWindow.setIgnoreMouseEvents(locked, { forward: true });
+    lyricWindow.setIgnoreMouseEvents(!!locked, { forward: true });
     lyricWindow.setFocusable(!locked);
   });
+  // 锁定时窗口整体鼠标穿透；鼠标移到悬浮选项（仅"锁定"可点）上时临时恢复可点击，
+  // 以便解锁。锁定时拖动/字号颜色调整一律拒绝，不因悬浮而放行。
+  ipcMain.on('lyric:hover', (_, interactive) => {
+    if (!lyricWindow || lyricWindow.isDestroyed()) return;
+    const locked = !!store.get('lyricLocked', false);
+    lyricWindow.setIgnoreMouseEvents(locked && !interactive, { forward: true });
+  });
+  // 推送字号/颜色配置；锁定状态下忽略，保证锁定后字体效果不被改变
+  ipcMain.on('lyric:config', (_, cfg) => {
+    if (store.get('lyricLocked', false)) return;
+    lyricWindow?.webContents.send('lyric:config', cfg);
+  });
   ipcMain.on('lyric:move', (_, dx, dy) => {
-    if (!lyricWindow) return;
+    if (!lyricWindow || lyricWindow.isDestroyed()) return;
+    if (store.get('lyricLocked', false)) return; // 锁定时禁止调整位置
     const p = lyricWindow.getPosition();
     const nx = p[0] + dx, ny = p[1] + dy;
     lyricWindow.setPosition(nx, ny);
     store.set('lyricX', nx); store.set('lyricY', ny);
   });
-  ipcMain.on('lyric:hide', () => { lyricWindow?.hide(); send('lyric:hidden'); });
+  // 歌词窗 ✕：真正关闭并置空引用，保证 lyricVisible / 托盘 / 开关三处状态一致
+  // （旧实现仅 hide() 不置空，导致 lyricVisible 仍为 true，再点播放栏图标时反而执行关闭，歌词打不开）
+  ipcMain.on('lyric:hide', () => {
+    if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.close();
+    else { lyricWindow = null; refreshTrayMenu(); send('lyric:hidden'); }
+  });
 
   // 媒体键
   globalShortcut.register('MediaPlayPause', () => send('media:playpause'));
@@ -267,19 +297,27 @@ function registerIPC() {
   globalShortcut.register('MediaPreviousTrack', () => send('media:prev'));
 }
 
-app.whenReady().then(async () => {
-  await startProxy();
-  registerIPC();
-  createMainWindow();
-  createTray();
-  // 恢复 token（主进程侧：代理/签名用）。渲染层改为主动拉取 session，避免 did-finish-load 事件时序丢失
-  const saved = store.get('server');
-  if (saved?.url && saved?.token) {
-    api.setServer(saved.url);
-    api.token = saved.token;
-  }
-  app.on('activate', () => showMainWindow());
-});
+/* 单实例：同一 userData 下只允许一个客户端；重复启动时唤醒并聚焦已有窗口（含从托盘隐藏的情况） */
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => { showMainWindow(); });
+
+  app.whenReady().then(async () => {
+    await startProxy();
+    registerIPC();
+    createMainWindow();
+    createTray();
+    // 恢复 token（主进程侧：代理/签名用）。渲染层改为主动拉取 session，避免 did-finish-load 事件时序丢失
+    const saved = store.get('server');
+    if (saved?.url && saved?.token) {
+      api.setServer(saved.url);
+      api.token = saved.token;
+    }
+    app.on('activate', () => showMainWindow());
+  });
+}
 
 // 所有窗口关闭（含隐藏后系统级关闭）时真正退出
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') { isQuitting = true; app.quit(); } });

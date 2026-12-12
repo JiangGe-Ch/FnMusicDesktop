@@ -22,6 +22,14 @@ function toast(msg) {
 }
 function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function fmtTime(sec) { if (!isFinite(sec)) return '0:00'; sec = Math.floor(sec); return `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`; }
+/* 同步进度条：value 为 0-1000，--pct 驱动已播部分填充色 */
+function setSeek(id, pct) {
+  const el = $(id);
+  if (!el) return;
+  const v = Math.max(0, Math.min(1000, Math.round(pct || 0)));
+  el.value = v;
+  el.style.setProperty('--pct', (v / 10) + '%');
+}
 function artists(t) { return (t.artists || []).map(a => a.name).join(' / '); }
 // 加载失败时的默认封面（内嵌音符 SVG，避免破损图标）
 const DEFAULT_COVER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
@@ -120,10 +128,13 @@ async function restoreLoginForm() {
   loginTouched = false; // 清除自动填充等遗留标记
 }
 
-/* 把桌面歌词开关 UI 同步到指定状态（托盘菜单/播放页/快捷键统一走这里） */
+/* 把桌面歌词开关 UI 同步到指定状态（托盘菜单/播放页/设置/快捷键统一走这里） */
 function applyLyricUI(visible) {
-  $('pbLyric').classList.toggle('on', visible);
-  $('lyricToggleBtn').querySelector('.nav-text').textContent = visible ? '关闭桌面歌词' : '桌面歌词';
+  $('pbLyric')?.classList.toggle('on', visible);
+  const ppToggle = $('ppLyricToggle');
+  if (ppToggle) { ppToggle.classList.toggle('on', visible); ppToggle.textContent = visible ? '词' : '词'; }
+  const sw = $('settingLyricSwitch');
+  if (sw) { sw.setAttribute('aria-checked', visible ? 'true' : 'false'); }
 }
 
 async function init() {
@@ -132,6 +143,12 @@ async function init() {
   state.proxyPort = await api.proxyPort();
   await restoreLoginForm();
 
+  // 应用持久化的播放页歌词样式（先载入 localStorage 的值）
+  try {
+    $('ppLyricSize').value = Number(localStorage.getItem('fnmusic_player_lyric_fs') || 20);
+    $('ppLyricColor').value = localStorage.getItem('fnmusic_player_lyric_color') || '#ffffff';
+    applyPlayerLyricStyle();
+  } catch {}
   api.on('media:playpause', () => togglePlay());
   api.on('media:next', () => next());
   api.on('media:prev', () => prev());
@@ -222,7 +239,7 @@ async function restorePlaybackState() {
   const pos = saved.currentTime || 0;
   ['pbCur', 'ppCur'].forEach(id => { $(id).textContent = fmtTime(pos); });
   ['pbDur', 'ppDur'].forEach(id => { $(id).textContent = '0:00'; });
-  ['pbSeek', 'ppSeek'].forEach(id => { $(id).value = 0; });
+  ['pbSeek', 'ppSeek'].forEach(id => setSeek(id, 0));
   setVolume(state.volume);
   syncPlayIcons();
   syncRowHighlight();
@@ -248,12 +265,14 @@ function resetPlayer() {
   Object.assign(state, { queue: [], index: -1, playing: false, currentGuid: '', lyrics: [], lyricIndex: -1 });
   $('pbTitle').textContent = '未播放';
   $('pbArtist').textContent = '';
+  $('pbLyricLine').textContent = '';
+  $('pbLyricLine').classList.add('hidden');
   $('pbCover').src = DEFAULT_COVER;
   $('ppTitle').textContent = '未播放';
   $('ppArtist').textContent = '';
   $('ppCover').src = DEFAULT_COVER;
   ['pbCur', 'pbDur', 'ppCur', 'ppDur'].forEach(id => { $(id).textContent = '0:00'; });
-  ['pbSeek', 'ppSeek'].forEach(id => { $(id).value = 0; });
+  ['pbSeek', 'ppSeek'].forEach(id => setSeek(id, 0));
   $('pbLyric').classList.remove('on');
   syncPlayIcons();
   syncRowHighlight();
@@ -298,23 +317,11 @@ document.querySelectorAll('.sidebar .nav-item').forEach(el => {
   el.onclick = () => { activateNav(el); loadView(el.dataset.view); };
 });
 
-/* 侧栏歌单：自建歌单进一级菜单 */
+/* 侧栏歌单：统一汇聚到「我的歌单」单一入口（歌单列表在歌单页内展示），
+   一级菜单不再逐个列出自建歌单。静态入口的点击由导航统一绑定处理。 */
 async function renderSidebarPlaylists() {
-  const box = $('playlistNav');
-  if (!box) return;
-  box.innerHTML = '<div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span><span class="nav-text">全部歌单</span></div>';
-  box.querySelector('.nav-item').onclick = e => { activateNav(e.currentTarget); loadView('playlist'); };
-  try {
-    const r = await call('playlistList', [1, 200]);
-    const list = r.data?.list || [];
-    list.forEach(p => {
-      const el = document.createElement('div');
-      el.className = 'nav-item nav-playlist';
-      el.innerHTML = `<span class="nav-ico">♬</span><span class="nav-text">${esc(p.name)}</span>`;
-      el.onclick = () => { activateNav(el); loadView('detail', { kind: 'playlist', guid: p.guid, title: p.name }); };
-      box.appendChild(el);
-    });
-  } catch {}
+  // 无操作：歌单页会自行拉取并展示全部歌单；新建/删除后歌单页刷新即可。
+  // 保留此函数供既有调用点使用，未来可在此更新入口角标。
 }
 
 $('collapseBtn').onclick = () => {
@@ -631,6 +638,16 @@ async function playIndex(i) {
   if (!$('queuePanel').classList.contains('hidden')) renderQueuePanel();
 }
 
+/* 播放栏当前歌词：只显示当前一行，随播放进度更新 */
+function renderPlaybarLyric() {
+  const el = $('pbLyricLine');
+  if (!el) return;
+  const line = state.lyricIndex >= 0 ? state.lyrics[state.lyricIndex] : null;
+  const text = line?.text || '';
+  el.textContent = text;
+  el.classList.toggle('hidden', !text);
+}
+
 async function loadLyrics(track) {
   state.lyrics = []; state.lyricIndex = -1;
   try {
@@ -639,6 +656,7 @@ async function loadLyrics(track) {
     state.lyrics = parseLRC(raw);
   } catch {}
   renderPlayerLyrics(true);
+  renderPlaybarLyric();
   pushPlayerState();
 }
 
@@ -725,7 +743,12 @@ function changeMode() {
 ['pbMode', 'ppMode'].forEach(id => { $(id).onclick = changeMode; });
 
 ['pbSeek', 'ppSeek'].forEach(id => {
-  $(id).oninput = e => { if (audio.duration) audio.currentTime = (+e.target.value / 1000) * audio.duration; };
+  $(id).oninput = e => {
+    const v = +e.target.value;
+    // 拖动时 activeElement 是当前滑块，ontimeupdate 不会覆盖它，这里手动同步填充色
+    e.target.style.setProperty('--pct', (v / 10) + '%');
+    if (audio.duration) audio.currentTime = (v / 1000) * audio.duration;
+  };
 });
 function setVolume(v) {
   state.volume = Math.max(0, Math.min(100, v));
@@ -765,7 +788,7 @@ function openPlayerPage() {
   // 同步当前进度
   const d = audio.duration || 0;
   $('ppCur').textContent = fmtTime(audio.currentTime); $('ppDur').textContent = fmtTime(d);
-  $('ppSeek').value = d ? Math.round(audio.currentTime / d * 1000) : 0;
+  setSeek('ppSeek', d ? Math.round(audio.currentTime / d * 1000) : 0);
   scrollLyricToCenter();
 }
 async function closePlayerPage() {
@@ -1013,17 +1036,45 @@ async function confirmCreatePlaylist() {
 $('newPlaylistConfirm').onclick = confirmCreatePlaylist;
 $('newPlaylistName').onkeydown = e => { if (e.key === 'Enter') confirmCreatePlaylist(); };
 
-/* 播放器样式设置 */
-function showPlayerSettings() {
-  const saved = localStorage.getItem('fnmusic_spectrum') === '1';
-  $('settingSpectrum').checked = saved;
+/* ===== 设置弹窗：仅桌面歌词开关（字体设置已移至歌词悬浮窗/播放页样式入口） ===== */
+async function showPlayerSettings() {
+  // 同步桌面歌词开关状态
+  try { applyLyricUI(!!(await api.lyricVisible())); } catch {}
   $('playerSettingsModal').classList.remove('hidden');
 }
 $('playerSettingsClose').onclick = () => $('playerSettingsModal').classList.add('hidden');
-$('settingSpectrum').onchange = e => {
-  localStorage.setItem('fnmusic_spectrum', e.target.checked ? '1' : '0');
-  $('ppLyrics').classList.toggle('with-spectrum', e.target.checked);
-  toast(e.target.checked ? '已开启音频频谱' : '已关闭音频频谱');
+$('settingsBtn').onclick = () => showPlayerSettings();
+// 桌面歌词圆角滑动开关
+$('settingLyricSwitch').onclick = async () => {
+  await toggleDesktopLyric();
+};
+
+/* ===== 播放页歌词样式：字号 + 高亮颜色 ===== */
+function applyPlayerLyricStyle() {
+  const fs = Number($('ppLyricSize').value);
+  const color = $('ppLyricColor').value;
+  const box = $('ppLyrics');
+  box.style.setProperty('--pp-lyric-fs', fs + 'px');
+  box.style.setProperty('--pp-lyric-color', color);
+  $('ppLyricSizeVal').textContent = fs;
+}
+function showPlayerLyricStyle() {
+  const pfs = Number(localStorage.getItem('fnmusic_player_lyric_fs') || 20);
+  const pcolor = localStorage.getItem('fnmusic_player_lyric_color') || '#ffffff';
+  $('ppLyricSize').value = pfs;
+  $('ppLyricColor').value = pcolor;
+  applyPlayerLyricStyle();
+  $('playerLyricStyleModal').classList.remove('hidden');
+}
+$('ppLyricStyle').onclick = showPlayerLyricStyle;
+$('playerLyricStyleClose').onclick = () => $('playerLyricStyleModal').classList.add('hidden');
+$('ppLyricSize').oninput = e => {
+  localStorage.setItem('fnmusic_player_lyric_fs', e.target.value);
+  applyPlayerLyricStyle();
+};
+$('ppLyricColor').oninput = e => {
+  localStorage.setItem('fnmusic_player_lyric_color', e.target.value);
+  applyPlayerLyricStyle();
 };
 
 // Esc 关闭弹窗 / 播放页 / 列表面板
@@ -1060,7 +1111,7 @@ audio.ontimeupdate = () => {
   const pct = d ? Math.round(audio.currentTime / d * 1000) : 0;
   ['pbCur', 'ppCur'].forEach(id => { $(id).textContent = cur; });
   ['pbDur', 'ppDur'].forEach(id => { $(id).textContent = dur; });
-  ['pbSeek', 'ppSeek'].forEach(id => { const el = $(id); if (document.activeElement !== el) el.value = pct; });
+  ['pbSeek', 'ppSeek'].forEach(id => { const el = $(id); if (document.activeElement !== el) setSeek(id, pct); });
   // 歌词焦点行
   let idx = -1;
   for (let i = 0; i < state.lyrics.length; i++) {
@@ -1069,6 +1120,7 @@ audio.ontimeupdate = () => {
   if (idx !== state.lyricIndex) {
     state.lyricIndex = idx;
     if (state.playerOpen) renderPlayerLyrics();
+    renderPlaybarLyric();
     pushPlayerState();
   }
   api.sendLyricPosition({ time: audio.currentTime, index: idx });
@@ -1133,7 +1185,7 @@ async function toggleDesktopLyric() {
   if (next) setTimeout(pushPlayerState, 300);
 }
 $('pbLyric').onclick = toggleDesktopLyric;
-$('lyricToggleBtn').onclick = toggleDesktopLyric;
+$('ppLyricToggle').onclick = toggleDesktopLyric;
 
 // 不用原生 confirm：Electron 中原生模态对话框会导致后续输入框无法聚焦
 $('logoutBtn').onclick = () => $('logoutModal').classList.remove('hidden');

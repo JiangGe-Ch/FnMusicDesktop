@@ -6,7 +6,8 @@
   <style>
     *{margin:0;padding:0;box-sizing:border-box}
     html,body{height:100%;background:transparent;overflow:hidden;user-select:none;font-family:"PingFang SC","Microsoft YaHei",sans-serif}
-    #stage{position:relative;width:100%;height:100%;transition:opacity .2s}
+    #stage{position:relative;width:100%;height:100%;transition:opacity .2s;--lyric-color:#fff;--glow-1:rgba(255,91,110,.9);--glow-2:rgba(224,30,58,.55);cursor:move}
+    #stage.locked{cursor:default}
 
     /* 两句交替：当前句在左上/右下之间轮流，下一句占据相反位置 */
     #ktv{position:relative;width:100%;height:100%;overflow:hidden}
@@ -14,13 +15,16 @@
     .pos-left{left:6%;top:16%;text-align:left}
     .pos-right{right:6%;bottom:16%;text-align:right}
 
-    /* 当前句：大字高亮 */
+    /* 当前句：大字高亮（字号/颜色由 --fs / --lyric-color 驱动；彩晕由 --glow-1 / --glow-2 驱动） */
     .slot.current{font-size:var(--fs,34px);font-weight:800;letter-spacing:1px;line-height:1.35;
-      color:#fff;text-shadow:0 0 18px rgba(255,91,110,.9),0 0 32px rgba(224,30,58,.55),0 2px 10px rgba(0,0,0,.95)}
+      color:var(--lyric-color);text-shadow:0 0 18px var(--glow-1),0 0 32px var(--glow-2),0 2px 10px rgba(0,0,0,.95)}
     /* 逐字歌词：唱到的字高亮 */
     .slot.current.karaoke .base{color:rgba(255,255,255,.5);text-shadow:0 2px 10px rgba(0,0,0,.95)}
-    .slot.current.karaoke .fill{position:absolute;left:0;top:0;color:#fff;clip-path:inset(0 100% 0 0);white-space:nowrap;
-      text-shadow:0 0 16px rgba(255,91,110,.95),0 0 30px rgba(224,30,58,.6),0 2px 8px rgba(0,0,0,.95)}
+    .slot.current.karaoke .fill{position:absolute;left:0;top:0;color:var(--lyric-color);clip-path:inset(0 100% 0 0);white-space:nowrap;
+      text-shadow:0 0 16px var(--glow-1),0 0 30px var(--glow-2),0 2px 8px rgba(0,0,0,.95)}
+    /* 彩晕关闭：仅保留黑色描边阴影，保证任意背景下的可读性 */
+    #stage.no-glow .slot.current{text-shadow:0 2px 10px rgba(0,0,0,.95)}
+    #stage.no-glow .slot.current.karaoke .fill{text-shadow:0 2px 8px rgba(0,0,0,.95)}
 
     /* 下一句：稍小淡色 */
     .slot.next{font-size:calc(var(--fs,34px)*.68);font-weight:600;
@@ -32,11 +36,34 @@
     @keyframes popIn{from{opacity:.2;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
     .pop{animation:popIn .45s cubic-bezier(.2,.8,.2,1)}
 
-    /* 悬浮控制条 */
-    #bar{position:absolute;top:0;left:0;right:0;height:24px;display:flex;align-items:center;justify-content:flex-end;gap:10px;padding:0 10px;opacity:0;transition:.2s;cursor:move;background:linear-gradient(180deg,rgba(0,0,0,.55),transparent);z-index:5}
-    #stage:hover #bar{opacity:1}
-    #bar button{background:rgba(0,0,0,.45);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:5px;font-size:11px;padding:2px 8px;cursor:pointer}
-    #bar button:hover{background:rgba(224,30,58,.7)}
+    /* 悬浮选项：默认完全隐藏，仅鼠标移入歌词区域时显示（设置 / 锁定 / 关闭） */
+    #controls{position:absolute;top:6px;right:8px;z-index:6;display:flex;align-items:center;gap:6px;
+      opacity:0;pointer-events:none;transition:opacity .18s}
+    #controls.show{opacity:1;pointer-events:auto}
+    #controls button{background:rgba(0,0,0,.5);color:#fff;border:1px solid rgba(255,255,255,.2);border-radius:6px;
+      font-size:11px;padding:4px 9px;cursor:pointer;white-space:nowrap}
+    #controls button:hover{background:rgba(224,30,58,.75)}
+    #controls button:disabled{opacity:.45;cursor:default}
+    #controls button:disabled:hover{background:rgba(0,0,0,.5)}
+    #controls button.on{background:rgba(224,30,58,.75);border-color:rgba(255,255,255,.4)}
+
+    /* 「设置」面板：字号、高亮颜色、彩晕开关与彩晕颜色 */
+    #fontPanel{position:absolute;top:34px;right:8px;z-index:7;background:rgba(20,20,24,.94);border:1px solid rgba(255,255,255,.18);
+      border-radius:10px;padding:10px 12px;display:none;flex-direction:column;gap:8px;box-shadow:0 6px 24px rgba(0,0,0,.5)}
+    #fontPanel.open{display:flex}
+    #fontPanel .fp-title{font-size:11px;color:rgba(255,255,255,.55);letter-spacing:1px;margin-bottom:1px}
+    #fontPanel .fp-row{display:flex;align-items:center;gap:8px;font-size:11px;color:rgba(255,255,255,.85)}
+    /* 只约束行的标签，不要影响开关内部的小圆点 */
+    #fontPanel .fp-row > span:first-child{min-width:42px}
+    #fontPanel input[type=range]{width:130px;accent-color:#e01e3a}
+    #fontPanel input[type=color]{width:34px;height:22px;border:1px solid rgba(255,255,255,.3);border-radius:4px;background:transparent;cursor:pointer}
+    #fontPanel .fp-val{min-width:52px;text-align:right;color:#fff}
+    #fontPanel .switch{position:relative;width:32px;height:18px;border-radius:9px;border:1px solid rgba(255,255,255,.25);background:rgba(255,255,255,.18);cursor:pointer;padding:0;margin-left:auto;transition:background .18s}
+    #fontPanel .switch .switch-thumb{position:absolute;left:2px;top:2px;width:12px;height:12px;min-width:0;border-radius:50%;background:#fff;transition:transform .18s}
+    #fontPanel .switch[aria-checked=true]{background:#e01e3a;border-color:rgba(255,255,255,.45)}
+    #fontPanel .switch[aria-checked=true] .switch-thumb{transform:translateX(14px)}
+    #fontPanel .fp-row.hide{display:none}
+
     /* 歌名条：仅开头显示，进入歌词正文后向下滑出 */
     #track{position:absolute;bottom:0;left:0;right:0;text-align:center;font-size:11px;color:rgba(255,255,255,.55);padding:3px;text-shadow:0 1px 4px #000;z-index:5;transition:transform .55s cubic-bezier(.2,.8,.2,1),opacity .55s}
     #track.slide-out{transform:translateY(140%);opacity:0}
@@ -44,10 +71,17 @@
 </head>
 <body>
   <div id="stage">
-    <div id="bar">
-      <span style="font-size:11px;color:rgba(255,255,255,.6);margin-right:auto;padding-left:6px">拖动移动 · 滚轮调字号 · 双击隐藏</span>
-      <button id="lockBtn">🔓 锁定</button>
-      <button id="closeBtn">✕</button>
+    <div id="controls">
+      <button id="settingsBtn" title="字体与颜色设置">设置</button>
+      <button id="lockBtn" title="锁定 / 解锁">🔓 锁定</button>
+      <button id="closeBtn" title="关闭桌面歌词">✕</button>
+    </div>
+    <div id="fontPanel">
+      <div class="fp-title">字体与颜色</div>
+      <div class="fp-row"><span>字号</span><input type="range" id="fontSizeRange" min="14" max="64" value="34"><span class="fp-val" id="fontSizeVal">34</span></div>
+      <div class="fp-row"><span>高亮色</span><input type="color" id="fontColorInput" value="#ffffff"><span class="fp-val" id="fontColorVal">#fff</span></div>
+      <div class="fp-row"><span>彩晕</span><button type="button" class="switch" id="glowSwitch" role="switch" aria-checked="true" title="字体彩晕开关"><span class="switch-thumb"></span></button></div>
+      <div class="fp-row" id="glowColorRow"><span>彩晕色</span><input type="color" id="glowColorInput" value="#ff5b6e"><span class="fp-val" id="glowColorVal">#ff5b6e</span></div>
     </div>
     <div id="ktv">
       <div class="empty" id="empty">等待播放...</div>

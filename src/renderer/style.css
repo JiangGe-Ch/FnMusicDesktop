@@ -180,11 +180,16 @@ button{cursor:pointer;border:none;background:none;color:inherit}
 .pb-track{position:relative;flex:1;min-width:0;height:72px;display:flex;align-items:center;justify-content:center;padding:0 8px}
 .pb-cover-btn{width:38px;height:38px;border-radius:8px;overflow:hidden;flex-shrink:0;margin-right:10px;background:#2c2838}
 .pb-cover{width:100%;height:100%;object-fit:cover;display:block}
-.pb-track-main{flex:1;min-width:0}
+.pb-track-main{flex:1;min-width:0;padding-bottom:8px}
 .pb-track-line{display:flex;align-items:center;gap:6px}
 .pb-meta{min-width:0;flex:1;cursor:pointer}
-.pb-title{font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.pb-artist{font-size:11px;color:var(--text-3);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+/* 歌名 - 歌手 同一行显示，过长时整行省略 */
+.pb-song-line{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pb-title{font-size:13px;font-weight:600}
+.pb-artist{font-size:11px;color:var(--text-3)}
+.pb-artist:not(:empty)::before{content:" - ";color:var(--text-3)}
+/* 播放栏当前歌词：只显示一行，随播放进度更新 */
+.pb-lyric-line{font-size:11px;line-height:1.3;margin-top:3px;color:rgba(255,255,255,.72);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;text-shadow:0 1px 4px rgba(0,0,0,.6)}
 .pb-mini-btn{width:22px;height:26px;color:var(--text-3);font-size:15px;flex-shrink:0;display:grid;place-items:center}
 .pb-mini-btn:hover{color:#fff}
 #pbFav.on{color:var(--accent-2)}
@@ -196,6 +201,10 @@ button{cursor:pointer;border:none;background:none;color:inherit}
 input[type=range]{-webkit-appearance:none;height:4px;border-radius:2px;background:rgba(255,255,255,.15);outline:none;flex:1}
 input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:11px;height:11px;border-radius:50%;background:#fff;cursor:pointer;box-shadow:0 0 4px rgba(0,0,0,.4)}
 .pb-seek::-webkit-slider-thumb{width:9px;height:9px}
+/* 进度条已播部分填充：--pct 由渲染层同步为百分比，未播部分保持半透明 */
+input[type=range].pb-seek,input[type=range].pp-seek{
+  background:linear-gradient(to right,var(--accent-2) 0%,var(--accent-2) var(--pct,0%),rgba(255,255,255,.2) var(--pct,0%),rgba(255,255,255,.2) 100%)
+}
 
 .pb-tools{display:flex;align-items:center;gap:0;flex-shrink:0}
 .ic-loop,.ic-lyric,.ic-queue,.ic-vol{font-size:17px;line-height:1;display:block}
@@ -245,10 +254,15 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:11px;heigh
   -webkit-mask-image:linear-gradient(180deg,transparent 0%,#000 18%,#000 78%,transparent 100%);
   mask-image:linear-gradient(180deg,transparent 0%,#000 18%,#000 78%,transparent 100%)}
 .pp-lyrics::-webkit-scrollbar{display:none}
-.pp-lyric-line{font-size:17px;line-height:2.05;color:rgba(255,255,255,.32);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .3s,font-size .3s,transform .3s;padding:0 6px;flex-shrink:0}
-.pp-lyric-line.active{color:#fff;font-weight:700;font-size:20px;transform:translateX(4px)}
-.pp-lyric-line.active .fill{color:#fff}
+.pp-lyrics{--pp-lyric-fs:20px;--pp-lyric-color:#fff}
+.pp-lyric-line{font-size:calc(var(--pp-lyric-fs) * .85);line-height:2.05;color:rgba(255,255,255,.32);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;transition:color .3s,font-size .3s,transform .3s;padding:0 6px;flex-shrink:0}
+.pp-lyric-line.active{color:var(--pp-lyric-color);font-weight:700;font-size:var(--pp-lyric-fs);transform:translateX(4px);text-shadow:0 0 18px rgba(255,255,255,.28)}
+.pp-lyric-line.active .fill{color:var(--pp-lyric-color)}
 .pp-empty{color:rgba(255,255,255,.35);font-size:14px;text-align:center}
+/* 播放页桌面歌词开关激活态 */
+.pp-lyric-toggle.on{color:var(--accent-2);background:rgba(255,91,110,.14);border-radius:8px}
+/* 播放页歌词样式按钮：与收藏/更多同款，用 A 字标识 */
+.pp-lyric-style{font-weight:700;letter-spacing:.5px}
 
 /* ===== 播放列表面板 ===== */
 .queue-panel{position:absolute;right:24px;bottom:104px;width:360px;max-height:min(520px,calc(100vh - 160px));background:rgba(30,27,38,.97);border:1px solid var(--border);border-radius:14px;box-shadow:0 16px 50px rgba(0,0,0,.5);backdrop-filter:blur(20px);z-index:70;display:flex;flex-direction:column;overflow:hidden}
@@ -340,8 +354,21 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:11px;heigh
 .playlist-opt{display:flex;align-items:center;gap:10px;padding:9px 10px;border-radius:8px;font-size:13px;cursor:pointer}
 .playlist-opt:hover{background:rgba(255,255,255,.08)}
 .playlist-opt img{width:36px;height:36px;border-radius:6px;object-fit:cover;background:#2c2838}
-.setting-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;font-size:13px;cursor:pointer}
-.setting-row input{width:17px;height:17px;accent-color:var(--accent)}
+.setting-row{display:flex;align-items:center;justify-content:space-between;padding:11px 0;font-size:13px;cursor:pointer}
+.setting-row > input[type=checkbox]{width:17px;height:17px;accent-color:var(--accent)}
+.settings-box{width:min(460px,92vw)}
+.settings-body{padding-top:8px}
+.settings-section{font-size:11px;color:var(--accent-2);letter-spacing:1px;font-weight:700;margin:14px 0 2px;padding-bottom:6px;border-bottom:1px solid var(--border)}
+.setting-inline{display:flex;align-items:center;gap:10px}
+.setting-range{width:150px;accent-color:var(--accent)}
+.setting-val{width:30px;text-align:right;color:var(--text-2);font-variant-numeric:tabular-nums}
+.setting-row input[type=color]{width:34px;height:24px;border:1px solid var(--border);border-radius:6px;background:none;padding:1px;cursor:pointer}
+/* 圆角滑动开关 */
+.switch{position:relative;width:42px;height:24px;border-radius:999px;background:rgba(255,255,255,.16);border:none;padding:0;cursor:pointer;transition:background .25s;flex:none;vertical-align:middle}
+.switch-thumb{position:absolute;top:3px;left:3px;width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.4);transition:transform .25s}
+.switch[aria-checked=true]{background:var(--accent)}
+.switch[aria-checked=true] .switch-thumb{transform:translateX(18px)}
+.settings-tip{font-size:12px;color:var(--text-2);line-height:1.7;margin:14px 0 4px;padding:10px 12px;background:rgba(255,255,255,.04);border-radius:8px}
 .input-label{display:block;font-size:12px;color:var(--text-2);margin-bottom:8px}
 .text-input{width:100%;padding:10px 12px;border-radius:8px;border:1px solid var(--border);background:rgba(255,255,255,.05);color:var(--text);font-size:13px;outline:none}
 .text-input:focus{border-color:var(--accent-2)}
