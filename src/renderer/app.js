@@ -120,21 +120,33 @@ async function restoreLoginForm() {
   loginTouched = false; // 清除自动填充等遗留标记
 }
 
+/* 把桌面歌词开关 UI 同步到指定状态（托盘菜单/播放页/快捷键统一走这里） */
+function applyLyricUI(visible) {
+  $('pbLyric').classList.toggle('on', visible);
+  $('lyricToggleBtn').querySelector('.nav-text').textContent = visible ? '关闭桌面歌词' : '桌面歌词';
+}
+
 async function init() {
   bindTitlebar();
   $('pbCover').src = DEFAULT_COVER; // 未播放时显示默认封面，避免破损图标
   state.proxyPort = await api.proxyPort();
   await restoreLoginForm();
 
-  api.on('session:restored', s => {
-    state.server = s.url; state.token = s.token; state.user = s.user;
-    state.accountKey = s.accountKey || s.user?.id || s.user?.name || '';
-    if (s.token) enterApp();
-  });
   api.on('media:playpause', () => togglePlay());
   api.on('media:next', () => next());
   api.on('media:prev', () => prev());
-  api.on('lyric:hidden', () => { $('pbLyric').classList.remove('on'); $('lyricToggleBtn').querySelector('.nav-text').textContent = '桌面歌词'; });
+  // 托盘菜单切换歌词后，主进程推送状态，渲染层据此同步按钮（不再各自维护）
+  api.on('lyric:state', visible => applyLyricUI(!!visible));
+  api.on('lyric:hidden', () => applyLyricUI(false));
+
+  // 主动拉取会话：勾选"记住登录"且 token 有效时自动进入主页
+  let s = null;
+  try { s = await api.sessionGet(); } catch {}
+  if (s?.token) {
+    state.server = s.url; state.token = s.token; state.user = s.user;
+    state.accountKey = s.accountKey || s.user?.id || s.user?.name || '';
+    await enterApp();
+  }
 }
 
 $('loginBtn').onclick = async () => {
@@ -146,12 +158,14 @@ $('loginBtn').onclick = async () => {
   $('loginError').textContent = '';
   try {
     const data = await api.login(server, user, pass);
+    const remember = $('rememberCheck').checked;
     state.server = server.replace(/\/+$/, ''); state.token = data.userToken; state.user = data.user;
     state.accountKey = data.user?.id || data.user?.name || user;
-    await api.configSet('server', { url: state.server, token: state.token, user: data.user, accountKey: state.accountKey });
+    // 只有勾选"记住登录"才保存 token → 下次启动自动登录；否则清空 token 停在登录页
+    await api.configSet('server', { url: state.server, token: remember ? state.token : '', user: remember ? data.user : null, accountKey: state.accountKey });
     await api.configSet('username', user);
-    await api.configSet('password', $('rememberCheck').checked ? pass : '');
-    await api.configSet('remember', $('rememberCheck').checked);
+    await api.configSet('password', remember ? pass : '');
+    await api.configSet('remember', remember);
     enterApp();
   } catch (e) { showLoginError(e.message || '登录失败，请检查地址和账号'); }
   finally { btn.disabled = false; btn.textContent = '登录'; }
@@ -269,6 +283,8 @@ async function enterApp() {
   $('loginPage').classList.add('hidden'); $('app').classList.remove('hidden');
   $('userLabel').textContent = state.user?.name || '';
   $('serverInput').value = state.server;
+  // 以主进程歌词窗口真实状态为准，避免托盘/按钮/窗口三者不符
+  try { applyLyricUI(!!(await api.lyricVisible())); } catch {}
   renderSidebarPlaylists();
   loadView('home');
 }
@@ -1112,10 +1128,9 @@ function updateMediaMetadata(t) {
 // ============ 桌面歌词 ============
 async function toggleDesktopLyric() {
   const visible = await api.lyricVisible();
-  await api.toggleLyric(!visible);
-  $('pbLyric').classList.toggle('on', !visible);
-  $('lyricToggleBtn').querySelector('.nav-text').textContent = !visible ? '关闭桌面歌词' : '桌面歌词';
-  if (!visible) setTimeout(pushPlayerState, 300);
+  const next = await api.toggleLyric(!visible); // 主进程会同步托盘并回推 lyric:state
+  applyLyricUI(!!next);
+  if (next) setTimeout(pushPlayerState, 300);
 }
 $('pbLyric').onclick = toggleDesktopLyric;
 $('lyricToggleBtn').onclick = toggleDesktopLyric;

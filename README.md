@@ -85,7 +85,7 @@ npm start
 ### 打包
 
 ```bash
-npm run dist       # 生成 dist/FnMusicDesktop-1.0.0-x64-setup.exe
+npm run dist       # 生成 dist/FnMusicDesktop-1.0.1-x64-setup.exe
 npm run dist:dir   # 仅生成免安装目录
 ```
 

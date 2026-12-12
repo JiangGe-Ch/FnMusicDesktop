@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld('fnmusic', {
   call: (method, args) => ipcRenderer.invoke('api:call', method, args),
   configGet: (k, d) => ipcRenderer.invoke('config:get', k, d),
   configSet: (k, v) => ipcRenderer.invoke('config:set', k, v),
+  sessionGet: () => ipcRenderer.invoke('session:get'),
   proxyPort: () => ipcRenderer.invoke('proxy:port'),
   // 自定义窗口拖拽
   winDrag: (dx, dy) => ipcRenderer.send('win:drag', dx, dy),

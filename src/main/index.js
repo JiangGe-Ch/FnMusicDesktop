@@ -15,6 +15,8 @@ let lyricWindow = null;
 let tray = null;
 let proxyServer = null;
 let proxyPort = 0;
+// 只有真正退出（托盘退出 / 系统关机）才允许窗口销毁；点 X 一律隐藏到托盘
+let isQuitting = false;
 
 const api = new MusicApi();
 const store = createStore();
@@ -103,16 +105,25 @@ function createMainWindow() {
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
-      nodeIntegration: false
+      nodeIntegration: false,
+      backgroundThrottling: false // 隐藏到托盘后仍继续播放，不被后台节流暂停
     }
   });
   mainWindow.loadFile(path.join(__dirname, '../renderer/index.html'));
   mainWindow.on('close', e => {
-    if (store.get('minimizeToTray', true)) {
+    // 点 X / win:close：拦截并隐藏到托盘，保持音乐继续播放
+    if (!isQuitting) {
       e.preventDefault();
       mainWindow.hide();
     }
   });
+  mainWindow.on('closed', () => { mainWindow = null; });
+}
+
+/* 显示主窗口：若已销毁则重建，避免托盘菜单点击 "Object has been destroyed" */
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) createMainWindow();
+  else { mainWindow.show(); mainWindow.focus(); }
 }
 
 function createLyricWindow() {
@@ -139,7 +150,26 @@ function createLyricWindow() {
   });
   lyricWindow.setIgnoreMouseEvents(true, { forward: true });
   lyricWindow.loadFile(path.join(__dirname, '../lyric/lyric.html'));
-  lyricWindow.on('closed', () => { lyricWindow = null; });
+  lyricWindow.on('closed', () => { lyricWindow = null; refreshTrayMenu(); });
+}
+
+function buildTrayTemplate() {
+  return [
+    { label: '显示主窗口', click: () => showMainWindow() },
+    { label: '桌面歌词', type: 'checkbox', checked: !!lyricWindow && !lyricWindow.isDestroyed(), click: m => {
+        if (m.checked) { createLyricWindow(); refreshTrayMenu(); }
+        else if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.close();
+        // close 事件会置空 lyricWindow 并调 refreshTrayMenu 同步 UI/托盘
+      } },
+    { type: 'separator' },
+    { label: '退出', click: () => { isQuitting = true; app.quit(); } }
+  ];
+}
+
+/* 歌词窗口状态变化后调用：刷新托盘勾选 + 通知渲染层同步按钮 */
+function refreshTrayMenu() {
+  try { if (tray) tray.setContextMenu(Menu.buildFromTemplate(buildTrayTemplate())); } catch {}
+  send('lyric:state', !!lyricWindow && !lyricWindow.isDestroyed());
 }
 
 function createTray() {
@@ -147,19 +177,17 @@ function createTray() {
     const iconPath = path.join(__dirname, '../../assets/tray.png');
     tray = new Tray(iconPath);
     tray.setToolTip('FnMusicDesktop（非官方）');
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: '显示主窗口', click: () => { mainWindow?.show(); mainWindow?.focus(); } },
-      { label: '桌面歌词', type: 'checkbox', checked: !!lyricWindow, click: m => m.checked ? createLyricWindow() : lyricWindow?.close() },
-      { type: 'separator' },
-      { label: '退出', click: () => { store.set('minimizeToTray', false); app.quit(); } }
-    ]));
-    tray.on('click', () => mainWindow?.show());
+    tray.setContextMenu(Menu.buildFromTemplate(buildTrayTemplate()));
+    tray.on('click', () => showMainWindow());
   } catch (e) { console.error('tray error', e); }
 }
 
 // ============ IPC ============
+const send = (channel, data) => {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send(channel, data);
+};
+
 function registerIPC() {
-  const send = (channel, data) => mainWindow?.webContents.send(channel, data);
 
   ipcMain.handle('api:checkServer', async (_, url) => { api.setServer(url); return api.checkServer(); });
   ipcMain.handle('api:login', async (_, url, username, password) => {
@@ -178,6 +206,12 @@ function registerIPC() {
   ipcMain.handle('config:get', (_, key, def) => store.get(key, def));
   ipcMain.handle('config:set', (_, key, value) => store.set(key, value));
   ipcMain.handle('proxy:port', () => proxyPort);
+  // 渲染层主动拉取会话：不受 did-finish-load 事件时序影响，保证自动登录可靠
+  ipcMain.handle('session:get', () => {
+    const s = store.get('server');
+    if (s?.url && s?.token) { api.setServer(s.url); api.token = s.token; return s; }
+    return null;
+  });
 
   // 自定义窗口拖拽（替代 -webkit-app-region:drag，避免吞掉按钮/输入框点击）
   ipcMain.on('win:drag', (_, dx, dy) => {
@@ -194,8 +228,8 @@ function registerIPC() {
     else mainWindow.maximize();
   });
   ipcMain.on('win:close', () => {
-    // 触发与原生关闭一致的"最小化到托盘"逻辑
-    mainWindow?.close();
+    // 触发与原生关闭一致的"隐藏到托盘"逻辑（close 事件里拦截）
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.close();
   });
   ipcMain.handle('win:isMaximized', () => !!mainWindow?.isMaximized());
   mainWindow?.on('maximize', () => send('win:maximized', true));
@@ -203,10 +237,12 @@ function registerIPC() {
 
   // 桌面歌词
   ipcMain.handle('lyric:toggle', (_, show) => {
-    if (show) createLyricWindow(); else lyricWindow?.close();
-    return !!lyricWindow;
+    if (show) createLyricWindow();
+    else if (lyricWindow && !lyricWindow.isDestroyed()) lyricWindow.close();
+    refreshTrayMenu();
+    return !!lyricWindow && !lyricWindow.isDestroyed();
   });
-  ipcMain.handle('lyric:visible', () => !!lyricWindow);
+  ipcMain.handle('lyric:visible', () => !!lyricWindow && !lyricWindow.isDestroyed());
 
   // 主窗口 -> 歌词窗口 状态同步
   ipcMain.on('player:state', (_, state) => { lyricWindow?.webContents.send('player:state', state); });
@@ -236,18 +272,17 @@ app.whenReady().then(async () => {
   registerIPC();
   createMainWindow();
   createTray();
-  // 恢复 token
+  // 恢复 token（主进程侧：代理/签名用）。渲染层改为主动拉取 session，避免 did-finish-load 事件时序丢失
   const saved = store.get('server');
   if (saved?.url && saved?.token) {
     api.setServer(saved.url);
     api.token = saved.token;
-    mainWindow.webContents.once('did-finish-load', () => {
-      mainWindow.webContents.send('session:restored', saved);
-    });
   }
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createMainWindow(); });
+  app.on('activate', () => showMainWindow());
 });
 
-app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
-app.on('before-quit', () => { store.set('minimizeToTray', false); });
+// 所有窗口关闭（含隐藏后系统级关闭）时真正退出
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') { isQuitting = true; app.quit(); } });
+// 只有真正退出才置标志，不再持久化 minimizeToTray（否则一次退出后所有后续点 X 都会真退出）
+app.on('before-quit', () => { isQuitting = true; });
 app.on('will-quit', () => globalShortcut.unregisterAll());
