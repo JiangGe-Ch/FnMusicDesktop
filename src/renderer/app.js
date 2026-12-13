@@ -4,13 +4,25 @@ const api = window.fnmusic;
 
 const state = {
   server: '', token: '', user: null, accountKey: '',
+  offline: false, // 离线模式：未连接 NAS，仅浏览/播放本地曲库
   view: 'library', searchTab: 'track', searchQuery: '',
   queue: [], index: -1, playing: false,
   mode: 'loop', // loop | single | shuffle
   volume: 80, proxyPort: 0,
   lyrics: [], lyricIndex: -1,
   detail: null,
-  playerOpen: false
+  playerOpen: false,
+  // 频谱动效
+  spectrum: { enabled: false, style: 'bars', color: '#ff5b6e', raf: 0 },
+  // 音效：customSlots 为 3 个具名自定义槽位 [{name,bands}|null,...]
+  sound: { enabled: false, preset: 'off', bands: [0,0,0,0,0,0,0,0,0,0], customSlots: [null, null, null], activeSlot: 0 },
+  // 目录
+  dirs: { cache: '', download: '' },
+  // 本地曲库（已下载清单，按 guid 索引）
+  local: [],
+  localMap: new Map(),
+  // 下载任务队列（进行中 / 暂停 / 完成 / 失败）
+  downloads: []
 };
 
 const audio = $('audio');
@@ -37,10 +49,24 @@ const DEFAULT_COVER = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(
   '<defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a2230"/><stop offset="1" stop-color="#1e1b26"/></linearGradient></defs>' +
   '<rect width="120" height="120" fill="url(#g)"/>' +
   '<text x="60" y="78" font-size="58" text-anchor="middle" fill="#e01e3a">♪</text></svg>');
+function localFileUrl(p) { return `http://127.0.0.1:${state.proxyPort}/localfile?path=${encodeURIComponent(p)}`; }
 function coverUrl(coverId, size = 300) { return coverId ? `http://127.0.0.1:${state.proxyPort}/cover?coverId=${encodeURIComponent(coverId)}&size=${size}` : DEFAULT_COVER; }
+// 封面：本地曲目优先用随歌曲下载的封面文件（离线可见），否则走在线封面代理
+function trackCoverUrl(t, size = 300) {
+  const item = t && state.localMap.get(t.guid);
+  const localCover = (t && t.coverPath) || (item && item.coverPath);
+  if (localCover) return localFileUrl(localCover);
+  return coverUrl(t?.coverId, size);
+}
 function streamUrl(guid) { return `http://127.0.0.1:${state.proxyPort}/stream?guid=${encodeURIComponent(guid)}`; }
+/* 音源：本地曲库已下载曲目走本地文件代理（离线可播），否则走在线流代理 */
+function audioSrc(t) {
+  if (t && t.localPath) return localFileUrl(t.localPath);
+  return streamUrl(t?.guid);
+}
 
 async function call(method, args = []) {
+  if (state.offline) throw new Error('当前为离线模式，无法访问 NAS');
   const r = await api.call(method, args);
   if (!r.ok) {
     if (r.code === 'TOKEN_EXPIRED') { toast('登录已过期，请重新登录'); logout(); }
@@ -155,6 +181,20 @@ async function init() {
   // 托盘菜单切换歌词后，主进程推送状态，渲染层据此同步按钮（不再各自维护）
   api.on('lyric:state', visible => applyLyricUI(!!visible));
   api.on('lyric:hidden', () => applyLyricUI(false));
+  // 下载任务队列状态推送：刷新下载管理视图；任务完成后刷新本地曲库标记
+  api.on('download:tasks', list => {
+    const prev = state.downloads;
+    state.downloads = Array.isArray(list) ? list : [];
+    if (state.view === 'downloads') renderDownloads($('content'));
+    const justDone = state.downloads.some(t => t.status === 'done' && !prev.some(p => p.id === t.id && p.status === 'done'));
+    if (justDone) { toast('下载完成'); loadLocalManifest().then(() => { if (state.view !== 'downloads') loadView(state.view, state.detail); }); }
+  });
+  api.on('download:progress', p => { if (p?.done) return; });
+
+  // 加载频谱 / 音效 / 目录配置
+  await loadFeatureSettings();
+  // 加载本地曲库清单：搜索/列表的"本地"标记、下载前重复检测都依赖它
+  await loadLocalManifest();
 
   // 主动拉取会话：勾选"记住登录"且 token 有效时自动进入主页
   let s = null;
@@ -189,6 +229,22 @@ $('loginBtn').onclick = async () => {
 };
 function showLoginError(msg) { $('loginError').textContent = msg; }
 $('passInput').onkeydown = e => { if (e.key === 'Enter') $('loginBtn').click(); };
+
+/* 离线模式：不连接 NAS，仅浏览/播放本地曲库（含已下载的封面与歌词） */
+async function enterOffline() {
+  state.offline = true;
+  state.token = ''; state.user = null;
+  document.body.classList.add('offline-mode');
+  $('loginPage').classList.add('hidden'); $('app').classList.remove('hidden');
+  $('userLabel').textContent = '离线模式';
+  $('logoutBtn').querySelector('.nav-text').textContent = '返回登录';
+  // 复位播放状态：离线只用本地队列，不恢复账号快照
+  await closePlayerPage();
+  resetPlayer();
+  await loadLocalManifest();
+  loadView('local');
+}
+$('offlineBtn')?.addEventListener('click', () => { showLoginError(''); enterOffline(); });
 
 /* ===== 播放状态按账号持久化 =====
    每个账号保存自己的播放队列/当前曲目/进度，换账号各记各的：
@@ -233,8 +289,9 @@ async function restorePlaybackState() {
   $('ppTitle').textContent = saved.title || t.title || '';
   $('ppArtist').textContent = saved.artist || artists(t);
   $('pbCover').onerror = () => { $('pbCover').onerror = null; $('pbCover').src = DEFAULT_COVER; };
-  $('pbCover').src = coverUrl(t.coverId ?? saved.coverId, 120);
-  setCover($('ppCover'), t.coverId ?? saved.coverId, 600, DEFAULT_COVER);
+  const coverTrack = { ...t, coverId: t.coverId ?? saved.coverId };
+  $('pbCover').src = trackCoverUrl(coverTrack, 120);
+  setCover($('ppCover'), coverTrack, 600, DEFAULT_COVER);
   updatePlayerBg(t);
   const pos = saved.currentTime || 0;
   ['pbCur', 'ppCur'].forEach(id => { $(id).textContent = fmtTime(pos); });
@@ -248,7 +305,7 @@ async function restorePlaybackState() {
   updateMediaMetadata(t);
   // 设置音源但不自动播放；用户点播放即从保存进度续播
   audio.removeAttribute('src'); audio.load();
-  audio.src = streamUrl(t.guid);
+  audio.src = audioSrc(t);
   audio.addEventListener('loadedmetadata', function seekOnce() {
     audio.removeEventListener('loadedmetadata', seekOnce);
     try { if (pos > 1 && isFinite(audio.duration)) audio.currentTime = Math.min(pos, audio.duration - 1); } catch {}
@@ -282,8 +339,12 @@ function resetPlayer() {
 }
 
 async function logout() {
-  await savePlaybackState(); // 先保存当前账号的播放状态，再清空
+  const wasOffline = state.offline;
+  if (!wasOffline) await savePlaybackState(); // 离线模式无账号快照，不保存
   resetPlayer(); state.token = '';
+  state.offline = false;
+  document.body.classList.remove('offline-mode');
+  $('logoutBtn').querySelector('.nav-text').textContent = '退出登录';
   // 复位所有临时 UI 状态：残留的遮罩 / 全屏 / 搜索页闭包会吞掉登录页输入
   await closePlayerPage();
   hideCtxMenu();
@@ -296,6 +357,9 @@ async function logout() {
 }
 
 async function enterApp() {
+  state.offline = false;
+  document.body.classList.remove('offline-mode');
+  $('logoutBtn').querySelector('.nav-text').textContent = '退出登录';
   // 按账号恢复播放状态（无快照则复位为空）；不再无条件重置
   savePlaybackState._last = 0;
   await restorePlaybackState();
@@ -341,6 +405,7 @@ if ($('addPlaylistNav')) $('addPlaylistNav').onclick = e => {
 
 /* 顶部全局搜索：任何页面均可搜索，结果在搜索页展示 */
 function doGlobalSearch() {
+  if (state.offline) return;
   const q = $('globalSearch').value.trim();
   if (!q) return;
   state.searchQuery = q;
@@ -357,9 +422,11 @@ function bindGlobalSearch(handler = doGlobalSearch) {
 }
 bindGlobalSearch();
 
-const TITLES = { home: '首页', library: '音乐库', search: '搜索', favorite: '收藏', recent: '最近', album: '专辑', artist: '歌手', genre: '风格', folder: '文件夹', playlist: '歌单', detail: '详情' };
+const TITLES = { home: '首页', library: '音乐库', search: '搜索', favorite: '收藏', recent: '最近', album: '专辑', artist: '歌手', genre: '风格', folder: '文件夹', playlist: '歌单', detail: '详情', local: '本地曲库', downloads: '下载管理' };
 
 async function loadView(view, detail) {
+  // 离线模式只允许本地相关视图，任何 NAS 视图请求回退到本地曲库
+  if (state.offline && view !== 'local' && view !== 'downloads') view = 'local';
   state.view = view; state.detail = detail || null;
   $('viewTitle').textContent = detail?.title || TITLES[view] || '';
   $('backBtn').classList.toggle('hidden', !detail);
@@ -379,6 +446,8 @@ async function loadView(view, detail) {
     else if (view === 'genre') await renderGenres(c);
     else if (view === 'folder') await renderFolder(c);
     else if (view === 'playlist') await renderGrid(c, 'playlistList', '歌单');
+    else if (view === 'local') await renderLocalLibrary(c);
+    else if (view === 'downloads') await renderDownloads(c);
     else if (view === 'search') renderSearch(c);
     else if (view === 'detail') await renderDetail(c, detail);
   } catch (e) { c.innerHTML = `<div class="empty">加载失败：${esc(e.message)}</div>`; }
@@ -400,7 +469,7 @@ async function renderHome(c) {
   const recent = history.data?.list || [], all = tracks.data?.list || [], alb = albums.data?.list || [];
   const recentHtml = recent.length ? recent.slice(0, 12).map(t => `
     <div class="recent-item" data-guid="${t.guid}">
-      <img src="${coverUrl(t.coverId, 120)}" onerror="this.style.opacity=0">
+      <img src="${trackCoverUrl(t, 120)}" onerror="this.style.opacity=0">
       <div class="ri-meta"><div class="ri-title">${esc(t.title)}</div><div class="ri-sub">${esc(artists(t))}</div></div>
     </div>`).join('') : '<div class="empty">暂无播放记录</div>';
   c.innerHTML = `
@@ -514,8 +583,8 @@ function trackTableHTML(list) {
   return `<div class="track-list"><div class="list-head"><span>#</span><span>歌曲</span><span>专辑</span><span>时长</span><span>大小</span><span>格式</span><span>收藏</span></div>
     ${list.map((t, i) => `<div class="track-row" data-i="${i}" data-guid="${esc(t.guid || '')}">
       <span class="idx">${String(i + 1).padStart(2, '0')}</span>
-      <div class="t-main"><img src="${coverUrl(t.coverId, 80)}" onerror="this.style.opacity=0">
-        <div style="min-width:0"><div class="t-title">${esc(t.title)}</div><div class="t-sub">${esc(artists(t))}</div></div></div>
+      <div class="t-main"><img src="${trackCoverUrl(t, 80)}" onerror="this.style.opacity=0">
+        <div style="min-width:0"><div class="t-title">${esc(t.title)}${state.localMap.has(t.guid) ? ' <span class="local-badge">本地</span>' : ''}</div><div class="t-sub">${esc(artists(t))}</div></div></div>
       <span class="t-cell">${esc(t.album?.name || '')}</span>
       <span class="t-cell">${fmtTime((t.audioSpec?.duration || t.duration || 0) / 1000)}</span>
       <span class="t-cell">${fmtSize(t.audioSpec?.size)}</span>
@@ -536,6 +605,126 @@ function bindTrackRows(container, list, playlistGuid) {
       state.queue = list; playIndex(+row.dataset.i);
     };
   });
+}
+
+/* ===== 本地曲库 / 下载管理 ===== */
+async function loadLocalManifest() {
+  let list = [];
+  try { list = await api.libraryList() || []; } catch {}
+  state.local = list;
+  state.localMap = new Map(list.map(x => [x.guid, x]));
+  return list;
+}
+function localTrack(item) {
+  // 把清单条目转换成可播放 track（保留 guid/伴随文件路径，封面歌词离线可用）
+  return {
+    guid: item.guid, title: item.title, artists: item.artist ? [{ name: item.artist }] : [],
+    localPath: item.path, coverPath: item.coverPath || '', lyricPath: item.lyricPath || '', local: true
+  };
+}
+function localRowHTML(item, i, withManage) {
+  const t = localTrack(item);
+  const size = item.size ? fmtSize(item.size) : '-';
+  const time = item.time ? new Date(item.time).toLocaleDateString('zh-CN') : '-';
+  return `<div class="track-row local-row ${withManage ? 'local-manage' : ''}" data-i="${i}" data-guid="${esc(item.guid)}">
+    <span class="idx">${String(i + 1).padStart(2, '0')}</span>
+    <div class="t-main"><img src="${item.coverPath ? localFileUrl(item.coverPath) : DEFAULT_COVER}" alt="" onerror="this.src='${DEFAULT_COVER}'">
+      <div style="min-width:0"><div class="t-title">${esc(item.title || item.guid)} <span class="local-badge">本地</span></div><div class="t-sub">${esc(item.artist || '未知歌手')}</div></div></div>
+    ${withManage ? `<span class="t-cell">${size}</span><span class="t-cell">${time}</span>` : ''}
+    <span class="t-row-actions">
+      <button class="local-act" data-act="play" title="播放">▶</button>
+      <button class="local-act" data-act="folder" title="打开文件所在位置">▤</button>
+      <button class="local-act local-del" data-act="delete" title="从本地删除">🗑</button>
+    </span>
+  </div>`;
+}
+function bindLocalRows(c, list, withManage) {
+  c.querySelectorAll('.local-row').forEach(row => {
+    const item = list[+row.dataset.i];
+    row.onclick = e => {
+      const btn = e.target.closest('.local-act');
+      if (btn) {
+        e.stopPropagation();
+        const act = btn.dataset.act;
+        if (act === 'play') { state.queue = list.map(localTrack); playIndex(+row.dataset.i); }
+        else if (act === 'folder') api.showItem(item.path);
+        else if (act === 'delete') askConfirm('删除本地歌曲', `确定从本地曲库删除「${item.title || item.guid}」吗？此操作会删除磁盘文件，不可恢复。`, async () => {
+          const r = await api.libraryRemove(item.guid);
+          toast(r?.ok ? '已从本地曲库删除' : '删除失败');
+          loadView(state.view);
+        }, '删除');
+        return;
+      }
+      state.queue = list.map(localTrack); playIndex(+row.dataset.i);
+    };
+  });
+}
+async function renderLocalLibrary(c) {
+  const list = await loadLocalManifest();
+  c.innerHTML = `<div class="search-subtitle">已下载到本地的歌曲（${list.length} 首），可离线播放与管理</div>
+    <div id="localList">${list.length
+      ? `<div class="track-list local-list"><div class="list-head local-head"><span>#</span><span>歌曲</span><span>操作</span></div>${list.map((x, i) => localRowHTML(x, i, false)).join('')}</div>`
+      : '<div class="empty">本地曲库为空。在歌曲列表或播放页点击下载按钮即可添加歌曲。</div>'}</div>`;
+  if (list.length) bindLocalRows(c, list, false);
+}
+async function renderDownloads(c) {
+  // 拉取最新任务状态（事件推送之外，进入页面时主动同步一次）
+  try { state.downloads = await api.downloadTasks() || []; } catch {}
+  const tasks = state.downloads;
+  const active = tasks.filter(t => t.status === 'downloading' || t.status === 'paused' || t.status === 'queued');
+  const finished = tasks.filter(t => t.status === 'done' || t.status === 'error');
+  const statusText = { queued: '排队中', downloading: '下载中', paused: '已暂停', done: '已完成', error: '失败', cancelled: '已取消' };
+
+  const taskRow = t => {
+    const pct = t.total ? Math.min(100, Math.round((t.received / t.total) * 100)) : 0;
+    const canPause = t.status === 'downloading' || t.status === 'queued';
+    const canResume = t.status === 'paused';
+    return `<div class="dl-task" data-id="${esc(t.id)}">
+      <div class="dl-task-top">
+        <img class="dl-task-cover" src="${t.coverPath ? localFileUrl(t.coverPath) : DEFAULT_COVER}" alt="">
+        <div class="dl-task-meta">
+          <div class="dl-task-name">${esc(t.title || t.guid)}</div>
+          <div class="dl-task-sub">${esc(t.artist || '')} · ${fmtSize(t.received)} / ${t.total ? fmtSize(t.total) : '未知大小'}</div>
+        </div>
+        <span class="dl-status st-${t.status}">${statusText[t.status] || t.status}</span>
+      </div>
+      ${t.status === 'error' ? `<div class="dl-err">${esc(t.error || '下载失败')}</div>` : ''}
+      <div class="dl-bar"><div class="dl-bar-fill" style="width:${pct}%"></div></div>
+      <div class="dl-task-actions">
+        ${canPause ? `<button class="dl-btn" data-act="pause">⏸ 暂停</button>` : ''}
+        ${canResume ? `<button class="dl-btn" data-act="resume">▶ 继续</button>` : ''}
+        <button class="dl-btn dl-cancel" data-act="cancel">✕ ${t.status === 'done' ? '移除记录' : '取消'}</button>
+      </div>
+    </div>`;
+  };
+
+  c.innerHTML = `<div class="search-subtitle">下载任务 · ${active.length} 个进行中 · ${finished.length} 个已结束</div>
+    <div id="downloadList">
+      ${active.length ? active.map(taskRow).join('') : '<div class="empty">当前没有正在下载的任务。在歌曲列表或播放页点击下载即可添加。</div>'}
+      ${finished.length ? `<div class="dl-section-title">已完成 / 失败 <button class="dl-clear" id="dlClearFinished">清空记录</button></div>${finished.map(taskRow).join('')}` : ''}
+    </div>
+    <div class="dl-hint">已下载并保存在本地的歌曲请到「本地曲库」查看与播放。</div>`;
+
+  c.querySelectorAll('.dl-task').forEach(row => {
+    row.querySelectorAll('.dl-btn').forEach(btn => {
+      btn.onclick = async () => {
+        const id = row.dataset.id, act = btn.dataset.act;
+        try {
+          if (act === 'pause') await api.downloadPause(id);
+          else if (act === 'resume') await api.downloadResume(id);
+          else if (act === 'cancel') await api.downloadCancel(id);
+        } catch (e) { toast('操作失败：' + (e.message || e)); }
+        state.downloads = await api.downloadTasks() || [];
+        renderDownloads(c);
+      };
+    });
+  });
+  const clearBtn = $('dlClearFinished');
+  if (clearBtn) clearBtn.onclick = async () => {
+    await api.downloadClearFinished();
+    state.downloads = await api.downloadTasks() || [];
+    renderDownloads(c);
+  };
 }
 
 function renderSearch(c) {
@@ -589,9 +778,11 @@ async function renderDetail(c, detail) {
 }
 
 // ============ 播放 ============
-function setCover(img, coverId, size, fallback) {
+function setCover(img, coverSpec, size, fallback) {
   img.onerror = () => { img.onerror = null; img.src = fallback; };
-  img.src = coverUrl(coverId, size);
+  // coverSpec 可为 track 对象（此时优先用本地封面）或纯 coverId
+  if (coverSpec && typeof coverSpec === 'object') img.src = trackCoverUrl(coverSpec, size);
+  else img.src = coverUrl(coverSpec, size);
 }
 function syncFavButtons() {
   const t = state.queue[state.index];
@@ -606,7 +797,7 @@ function updatePlayerBg(t) {
   // 用封面主色给播放页做氛围背景：直接用封面放大 + 暗化遮罩
   const bg = $('playerBg');
   bg.style.background = 'none';
-  bg.style.backgroundImage = `url("${coverUrl(t.coverId, 300)}")`;
+  bg.style.backgroundImage = `url("${trackCoverUrl(t, 300)}")`;
   bg.style.backgroundSize = 'cover';
   bg.style.backgroundPosition = 'center';
   bg.style.filter = 'blur(60px) saturate(1.1) brightness(.42)';
@@ -622,13 +813,13 @@ async function playIndex(i) {
   $('pbArtist').textContent = artists(t);
   $('ppTitle').textContent = t.title || '';
   $('ppArtist').textContent = artists(t);
-  const small = coverUrl(t.coverId, 120), big = coverUrl(t.coverId, 600);
+  const small = trackCoverUrl(t, 120), big = trackCoverUrl(t, 600);
   $('pbCover').onerror = () => { $('pbCover').onerror = null; $('pbCover').src = DEFAULT_COVER; };
   $('pbCover').src = small;
-  setCover($('ppCover'), t.coverId, 600, DEFAULT_COVER);
+  setCover($('ppCover'), t, 600, DEFAULT_COVER);
   updatePlayerBg(t);
   syncFavButtons();
-  audio.src = streamUrl(t.guid);
+  audio.src = audioSrc(t);
   audio.volume = state.volume / 100;
   try { await audio.play(); } catch (e) { toast('播放失败：' + e.message); }
   syncRowHighlight();
@@ -650,11 +841,20 @@ function renderPlaybarLyric() {
 
 async function loadLyrics(track) {
   state.lyrics = []; state.lyricIndex = -1;
-  try {
-    const list = await call('lyrics', [track.guid]);
-    const raw = list[0]?.content || '';
-    state.lyrics = parseLRC(raw);
-  } catch {}
+  // 优先读取随歌曲下载的本地歌词（离线可用）；否则回退在线 API
+  const item = track && state.localMap.get(track.guid);
+  const localLyric = (track && track.lyricPath) || (item && item.lyricPath);
+  let raw = '';
+  if (localLyric) {
+    try { raw = await api.libraryLyric(track.guid); } catch {}
+  }
+  if (!raw && !state.offline) {
+    try {
+      const list = await call('lyrics', [track.guid]);
+      raw = list[0]?.content || '';
+    } catch {}
+  }
+  state.lyrics = parseLRC(raw);
   renderPlayerLyrics(true);
   renderPlaybarLyric();
   pushPlayerState();
@@ -782,7 +982,7 @@ function openPlayerPage() {
   state.playerOpen = true;
   $('playerPage').classList.remove('hidden');
   const t = state.queue[state.index];
-  if (t) { $('ppTitle').textContent = t.title || ''; $('ppArtist').textContent = artists(t); setCover($('ppCover'), t.coverId, 600, DEFAULT_COVER); updatePlayerBg(t); }
+  if (t) { $('ppTitle').textContent = t.title || ''; $('ppArtist').textContent = artists(t); setCover($('ppCover'), t, 600, DEFAULT_COVER); updatePlayerBg(t); }
   renderPlayerLyrics(true);
   syncPlayIcons(); syncFavButtons();
   // 同步当前进度
@@ -790,9 +990,11 @@ function openPlayerPage() {
   $('ppCur').textContent = fmtTime(audio.currentTime); $('ppDur').textContent = fmtTime(d);
   setSeek('ppSeek', d ? Math.round(audio.currentTime / d * 1000) : 0);
   scrollLyricToCenter();
+  updateSpectrumVisibility();
 }
 async function closePlayerPage() {
   state.playerOpen = false;
+  updateSpectrumVisibility();
   // 若播放页处于浏览器全屏，必须先退出全屏再隐藏，否则会卡在全屏空白状态
   if (document.fullscreenElement) {
     try { await document.exitFullscreen(); } catch (e) { /* 已退出则忽略 */ }
@@ -812,7 +1014,7 @@ function renderQueuePanel() {
   $('qpMode').textContent = { loop: '列表循环 ↻', single: '单曲循环 ①', shuffle: '随机播放 ⤨' }[state.mode];
   if (!state.queue.length) { box.innerHTML = '<div class="qp-empty">播放列表为空</div>'; return; }
   box.innerHTML = state.queue.map((t, i) => `<div class="qp-item ${i === state.index ? 'playing' : ''}" data-i="${i}">
-    <img src="${coverUrl(t.coverId, 80)}" onerror="this.style.opacity=0">
+    <img src="${trackCoverUrl(t, 80)}" onerror="this.style.opacity=0">
     <div class="qp-meta"><div class="qp-name">${esc(t.title)}</div><div class="qp-sub">${esc(artists(t))}</div></div>
     <button class="qp-del" data-del="${i}" title="移除">✕</button>
   </div>`).join('');
@@ -919,6 +1121,7 @@ function openTrackMenu(track, anchor, rowList, playlistGuid) {
     { label: '加入播放列表', icon: '☰', run: () => { state.queue.push(t); toast('已加入播放列表'); } },
     { sep: true },
     { label: t.isFavorite ? '取消收藏' : '收藏', icon: '♥', run: () => toggleFavorite(t, null) },
+    { label: '下载歌曲', icon: '⇩', run: () => downloadTrack(t) },
     { label: '添加到歌单', icon: '⊞', run: () => showAddToPlaylist(t) },
     ...(playlistGuid ? [{ sep: true }, { label: '从此歌单移除', icon: '⊖', run: () => removeTrackFromPlaylist(playlistGuid, t) }] : []),
     { sep: true },
@@ -935,6 +1138,7 @@ function openPlayerMoreMenu(anchor, withSettings) {
   const items = [
     { label: '查看专辑', icon: '▦', run: () => t.album?.guid ? loadView('detail', { kind: 'album', guid: t.album.guid, title: t.album.name || '专辑' }) : toast('无专辑信息') },
     { label: '查看歌手', icon: '♙', run: () => t.artists?.[0]?.guid ? loadView('detail', { kind: 'artist', guid: t.artists[0].guid, title: t.artists[0].name }) : toast('无歌手信息') },
+    { label: '下载歌曲', icon: '⇩', run: () => downloadTrack(t) },
     { label: '添加到歌单', icon: '⊞', run: () => showAddToPlaylist(t) },
     { label: '在文件夹中查看', icon: '▤', run: () => showInFolder(t) },
     { label: '歌曲信息', icon: 'ⓘ', run: () => showSongInfo(t) }
@@ -1040,6 +1244,7 @@ $('newPlaylistName').onkeydown = e => { if (e.key === 'Enter') confirmCreatePlay
 async function showPlayerSettings() {
   // 同步桌面歌词开关状态
   try { applyLyricUI(!!(await api.lyricVisible())); } catch {}
+  syncFeatureUI();
   $('playerSettingsModal').classList.remove('hidden');
 }
 $('playerSettingsClose').onclick = () => $('playerSettingsModal').classList.add('hidden');
@@ -1137,7 +1342,16 @@ function syncPlayIcons() {
     btn.setAttribute('aria-label', state.playing ? '暂停' : '播放');
   });
 }
-audio.onplay = () => { state.playing = true; syncPlayIcons(); syncRowHighlight(); pushPlayerState(); };
+audio.onplay = () => {
+  state.playing = true; syncPlayIcons(); syncRowHighlight(); pushPlayerState();
+  // 仅当用户启用频谱/音效时才接入 Web Audio；未启用则保持原生播放，零风险。
+  const E = window.FnAudioEngine;
+  if (E && (state.spectrum.enabled || state.sound.enabled)) {
+    if (!E.isReady()) { E.ensure(audio); E.resume(); if (state.sound.enabled) { E.setEQ(state.sound.bands); E.setEQEnabled(true); } }
+    else E.resume();
+  }
+  updateSpectrumVisibility();
+};
 audio.onpause = () => { state.playing = false; syncPlayIcons(); pushPlayerState(); };
 audio.onended = () => { if (state.mode === 'single') { audio.currentTime = 0; audio.play(); } else next(); };
 audio.onerror = () => {
@@ -1158,7 +1372,7 @@ function pushPlayerState() {
   const t = state.queue[state.index];
   api.sendPlayerState({
     title: t?.title || '', artist: artists(t || {}),
-    cover: t ? coverUrl(t.coverId, 200) : '',
+    cover: t ? trackCoverUrl(t, 200) : '',
     playing: state.playing,
     lyrics: state.lyrics, index: state.lyricIndex
   });
@@ -1168,7 +1382,7 @@ function updateMediaMetadata(t) {
   if ('mediaSession' in navigator) {
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title || '', artist: artists(t), album: t.album?.name || '',
-      artwork: t.coverId ? [{ src: coverUrl(t.coverId, 512), sizes: '512x512', type: 'image/jpeg' }] : []
+      artwork: t.coverId ? [{ src: trackCoverUrl(t, 512), sizes: '512x512', type: 'image/jpeg' }] : []
     });
     navigator.mediaSession.setActionHandler('play', togglePlay);
     navigator.mediaSession.setActionHandler('pause', togglePlay);
@@ -1188,11 +1402,443 @@ $('pbLyric').onclick = toggleDesktopLyric;
 $('ppLyricToggle').onclick = toggleDesktopLyric;
 
 // 不用原生 confirm：Electron 中原生模态对话框会导致后续输入框无法聚焦
-$('logoutBtn').onclick = () => $('logoutModal').classList.remove('hidden');
+$('logoutBtn').onclick = () => {
+  // 离线模式仅切换本地视图、无数据丢失风险，直接返回登录无需二次确认
+  if (state.offline) { logout(); return; }
+  $('logoutModal').classList.remove('hidden');
+};
 $('logoutModalClose').onclick = $('logoutCancel').onclick = () => $('logoutModal').classList.add('hidden');
 $('logoutConfirm').onclick = async () => {
   $('logoutModal').classList.add('hidden');
   await logout();
 };
+
+/* ============================================================
+ * 频谱动效 / 音效 / 目录 / 下载
+ * ============================================================ */
+
+/* ----- 配置持久化（configGet/Set 存本地 settings.json） ----- */
+async function loadFeatureSettings() {
+  try {
+    state.spectrum.enabled = !!(await api.configGet('spectrumEnabled', false));
+    state.spectrum.style = (await api.configGet('spectrumStyle', 'bars')) === 'wave' ? 'wave' : 'bars';
+    state.spectrum.color = (await api.configGet('spectrumColor', '#ff5b6e')) || '#ff5b6e';
+    state.sound.enabled = !!(await api.configGet('soundEnabled', false));
+    state.sound.preset = (await api.configGet('soundPreset', 'off')) || 'off';
+    const savedBands = await api.configGet('eqBands', null);
+    if (Array.isArray(savedBands) && savedBands.length === 10) state.sound.bands = savedBands.map(Number);
+    // 3 个具名自定义槽位；兼容旧版单个 eqCustom（迁移到槽位 1）
+    const savedSlots = await api.configGet('eqCustomSlots', null);
+    if (Array.isArray(savedSlots) && savedSlots.length === 3) {
+      state.sound.customSlots = savedSlots.map(s =>
+        s && Array.isArray(s.bands) && s.bands.length === 10
+          ? { name: String(s.name || '自定义'), bands: s.bands.map(Number) } : null);
+    } else {
+      const old = await api.configGet('eqCustom', null);
+      if (Array.isArray(old) && old.length === 10) state.sound.customSlots[0] = { name: '自定义 1', bands: old.map(Number) };
+    }
+  } catch {}
+  // 默认目录
+  let defaults = { cache: '', download: '' };
+  try { defaults = await api.defaultDirs() || defaults; } catch {}
+  state.dirs.cache = (await api.configGet('cacheDir', null)) || defaults.cache;
+  state.dirs.download = (await api.configGet('downloadDir', null)) || defaults.download;
+
+  // 应用音效到引擎
+  const E = window.FnAudioEngine;
+  if (E) {
+    E.setEQ(state.sound.bands);
+    E.setEQEnabled(state.sound.enabled);
+  }
+  syncFeatureUI();
+}
+
+function syncFeatureUI() {
+  // 频谱开关 / 样式 / 颜色
+  const ss = $('spectrumSwitch'); if (ss) ss.setAttribute('aria-checked', String(state.spectrum.enabled));
+  document.querySelectorAll('[data-spectrum-style]').forEach(b => b.classList.toggle('active', b.dataset.spectrumStyle === state.spectrum.style));
+  const sc = $('spectrumColor'); if (sc) sc.value = state.spectrum.color;
+  const scv = $('spectrumColorVal'); if (scv) scv.textContent = state.spectrum.color;
+  // 音效开关 / 当前预设
+  const sw = $('soundSwitch'); if (sw) sw.setAttribute('aria-checked', String(state.sound.enabled));
+  const sl = $('soundCurrent');
+  if (sl) {
+    const names = { off: '原声', bass: '重低音', surround: '3D 环绕', vocal: '清澈人声' };
+    let label = names[state.sound.preset];
+    if (!label) {
+      const m = /^custom:(\d)$/.exec(state.sound.preset);
+      const slot = m ? state.sound.customSlots[+m[1]] : null;
+      label = slot?.name || (m ? `自定义 ${+m[1] + 1}` : '自定义');
+    }
+    sl.textContent = state.sound.enabled ? (label || '自定义') : '关闭';
+  }
+  // 目录
+  const cp = $('cacheDirPath'); if (cp) { cp.textContent = state.dirs.cache || '未设置'; cp.title = state.dirs.cache || ''; }
+  const dp = $('downloadDirPath'); if (dp) { dp.textContent = state.dirs.download || '未设置'; dp.title = state.dirs.download || ''; }
+  // 频谱画布显隐
+  updateSpectrumVisibility();
+}
+
+/* ----- 频谱动画 ----- */
+function sizeSpectrumCanvas() {
+  const cv = $('ppSpectrum'); if (!cv) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = cv.clientWidth || 320, h = cv.clientHeight || 120;
+  const nw = Math.round(w * dpr), nh = Math.round(h * dpr);
+  if (cv.width !== nw || cv.height !== nh) { cv.width = nw; cv.height = nh; }
+  const ctx2d = cv.getContext('2d');
+  ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+
+/* 采样频谱：对数映射 + 逐段去偏 + 软压缩。
+   设计目标（针对"左侧常满 / 右侧不动 / 部分顶格"三个问题）：
+   1) 用合理的最高 bin 与对数映射，让高频段取到真实有能量的区间；
+   2) 减去每段随频段递增的噪声基底，避免低频普遍顶格；
+   3) 高频做温和增益补偿（上限 1.6x，不过冲），让右侧也能起伏；
+   4) 软压缩 limiter（不再直接 clamp 到 1），保留彼此错落的层次。 */
+function spectrumValue(data, t) {
+  const n = data.length;
+  // 最高 bin 取 0.62*N（约 13kHz@44.1k），再往上音乐能量极弱，画出来只会是死区
+  const minBin = 2, maxBin = Math.min(n - 1, Math.floor(n * 0.62));
+  const logMin = Math.log(minBin + 1), logMax = Math.log(maxBin + 1);
+  const b = Math.round(Math.exp(logMin + (logMax - logMin) * t) - 1);
+  // 取窄带峰值；高频段适当加宽，避免个别 bin 抖动
+  const width = t > 0.6 ? 2 : 1;
+  let peak = 0;
+  for (let k = -width; k <= width; k++) {
+    const idx = Math.max(0, Math.min(n - 1, b + k));
+    if (data[idx] > peak) peak = data[idx];
+  }
+  let v = peak / 255;
+  // 去偏：低频基底高、高频基底低，减掉各自本底后再归一化
+  const floor = 0.12 - 0.10 * t;               // 低频 0.12 → 高频 0.02
+  v = (v - floor) / (1 - floor);
+  if (v <= 0) return 0;
+  // 高频温和补偿：最高 1.6x，避免高频顶格、也避免整段贴顶
+  const gain = 0.9 + 0.7 * t;                  // 低频 0.9 → 高频 1.6
+  v = v * gain;
+  // 软压缩：高值渐近逼近上限而非硬 clamp，保留层次差异
+  v = v / (1 + 0.6 * v);
+  return Math.min(1, v);
+}
+
+function drawSpectrumBars(ctx2d, w, h, data, color) {
+  const bars = Math.max(24, Math.min(64, Math.floor(w / 14))), gap = 3;
+  const bw = (w - gap * (bars - 1)) / bars;
+  ctx2d.fillStyle = color;
+  ctx2d.shadowColor = color; ctx2d.shadowBlur = 8;
+  for (let i = 0; i < bars; i++) {
+    const v = spectrumValue(data, i / (bars - 1));
+    const bh = Math.max(3, v * h);
+    ctx2d.globalAlpha = 0.3 + v * 0.7;
+    // 贴底向上生长，底部对齐窗口下沿
+    ctx2d.fillRect(i * (bw + gap), h - bh, bw, bh);
+  }
+  ctx2d.globalAlpha = 1; ctx2d.shadowBlur = 0;
+}
+
+function drawSpectrumWave(ctx2d, w, h, data, color) {
+  const points = Math.max(32, Math.min(96, Math.floor(w / 10)));
+  const amp = h * 0.82;
+  ctx2d.beginPath();
+  const pts = [];
+  for (let i = 0; i < points; i++) {
+    const v = spectrumValue(data, i / (points - 1));
+    const x = (i / (points - 1)) * w;
+    const y = h - v * amp;                      // 贴底波动
+    pts.push([x, y]);
+  }
+  ctx2d.moveTo(pts[0][0], pts[0][1]);
+  for (let i = 1; i < pts.length; i++) ctx2d.quadraticCurveTo(pts[i-1][0], pts[i-1][1], (pts[i-1][0]+pts[i][0])/2, (pts[i-1][1]+pts[i][1])/2);
+  ctx2d.strokeStyle = color; ctx2d.lineWidth = 2.5;
+  ctx2d.shadowColor = color; ctx2d.shadowBlur = 10;
+  ctx2d.stroke();
+  // 向下填充到底边
+  ctx2d.lineTo(w, h); ctx2d.lineTo(0, h); ctx2d.closePath();
+  ctx2d.globalAlpha = 0.18; ctx2d.fillStyle = color; ctx2d.fill();
+  ctx2d.globalAlpha = 1; ctx2d.shadowBlur = 0;
+}
+
+function spectrumLoop() {
+  const cv = $('ppSpectrum');
+  const active = state.spectrum.enabled && state.playerOpen && !$('playerPage').classList.contains('hidden');
+  if (!active || !cv) { state.spectrum.raf = 0; if (cv) cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); return; }
+  sizeSpectrumCanvas();
+  const ctx2d = cv.getContext('2d');
+  ctx2d.clearRect(0, 0, cv.clientWidth, cv.clientHeight);
+  const E = window.FnAudioEngine;
+  const data = E ? E.getFreqData() : null;
+  if (data && data.some(v => v > 3)) {
+    if (state.spectrum.style === 'wave') drawSpectrumWave(ctx2d, cv.clientWidth, cv.clientHeight, data, state.spectrum.color);
+    else drawSpectrumBars(ctx2d, cv.clientWidth, cv.clientHeight, data, state.spectrum.color);
+  }
+  state.spectrum.raf = requestAnimationFrame(spectrumLoop);
+}
+
+function updateSpectrumVisibility() {
+  const cv = $('ppSpectrum'); if (!cv) return;
+  const show = state.spectrum.enabled && state.playerOpen;
+  cv.classList.toggle('hidden', !show);
+  if (show && !state.spectrum.raf) state.spectrum.raf = requestAnimationFrame(spectrumLoop);
+  if (!show && state.spectrum.raf) { cancelAnimationFrame(state.spectrum.raf); state.spectrum.raf = 0; cv.getContext('2d').clearRect(0, 0, cv.width, cv.height); }
+}
+
+async function setSpectrumEnabled(on) {
+  state.spectrum.enabled = !!on;
+  try { await api.configSet('spectrumEnabled', state.spectrum.enabled); } catch {}
+  // 首次开启时激活音频引擎（点击开关即用户手势上下文）
+  if (state.spectrum.enabled && window.FnAudioEngine) { window.FnAudioEngine.ensure(audio); window.FnAudioEngine.resume(); }
+  syncFeatureUI();
+}
+
+/* ----- 音效 ----- */
+function buildEqBands() {
+  const box = $('eqBands'); if (!box || box.children.length) return;
+  const freqs = ['31','62','125','250','500','1k','2k','4k','8k','16k'];
+  box.innerHTML = state.sound.bands.map((v, i) => `
+    <div class="eq-band">
+      <span class="eq-val" data-eq-val="${i}">${v > 0 ? '+' : ''}${v}</span>
+      <input type="range" min="-12" max="12" step="1" value="${v}" data-eq="${i}" aria-label="${freqs[i]}Hz">
+      <span class="eq-label">${freqs[i]}</span>
+    </div>`).join('');
+  box.querySelectorAll('[data-eq]').forEach(input => {
+    input.oninput = e => {
+      const i = +e.target.dataset.eq, val = +e.target.value;
+      state.sound.bands[i] = val;
+      const lab = box.querySelector(`[data-eq-val="${i}"]`);
+      if (lab) lab.textContent = (val > 0 ? '+' : '') + val;
+      state.sound.preset = 'custom';
+      applySound();
+      markPreset();
+    };
+  });
+}
+
+function markPreset() {
+  document.querySelectorAll('.preset-btn').forEach(b => b.classList.toggle('active', b.dataset.preset === state.sound.preset));
+  document.querySelectorAll('.slot-load').forEach(b => b.classList.toggle('active', state.sound.preset === 'custom:' + b.dataset.slot));
+}
+
+/* 渲染 3 个具名自定义槽位按钮（含删除） */
+function renderCustomSlots() {
+  const box = $('customSlots'); if (!box) return;
+  box.innerHTML = state.sound.customSlots.map((s, i) => `
+    <div class="custom-slot ${state.sound.preset === 'custom:' + i ? 'active' : ''}">
+      <button class="slot-load" data-slot="${i}" title="${s ? esc(s.name) : '空位置'}">${s ? esc(s.name) : `自定义 ${i + 1}`}</button>
+      <button class="slot-del" data-del-slot="${i}" title="删除此音效" ${s ? '' : 'disabled'}>✕</button>
+    </div>`).join('');
+  box.querySelectorAll('.slot-load').forEach(b => {
+    b.onclick = () => loadCustomSlot(+b.dataset.slot);
+  });
+  box.querySelectorAll('.slot-del').forEach(b => {
+    b.onclick = e => { e.stopPropagation(); deleteCustomSlot(+b.dataset.delSlot); };
+  });
+}
+
+/* 加载某个自定义槽位到当前均衡器并启用 */
+async function loadCustomSlot(i) {
+  const slot = state.sound.customSlots[i];
+  if (!slot) { toast(`位置 ${i + 1} 为空，请先保存一个音效`); return; }
+  state.sound.bands = slot.bands.slice();
+  state.sound.preset = 'custom:' + i;
+  state.sound.activeSlot = i;
+  if (!state.sound.enabled) await setSoundEnabled(true);
+  else { applySound(); syncFeatureUI(); }
+  try { await api.configSet('soundPreset', state.sound.preset); await api.configSet('eqBands', state.sound.bands); } catch {}
+  refreshEqSliders();
+  renderCustomSlots(); markPreset();
+}
+
+/* 把当前均衡器保存到指定槽位（可命名） */
+async function saveCustomSlot(i) {
+  const nameInput = $('eqSlotName');
+  const typed = (nameInput?.value || '').trim();
+  const oldName = state.sound.customSlots[i]?.name;
+  const name = typed || oldName || `自定义 ${i + 1}`;
+  state.sound.customSlots[i] = { name, bands: state.sound.bands.slice() };
+  state.sound.preset = 'custom:' + i;
+  state.sound.activeSlot = i;
+  try {
+    await api.configSet('eqCustomSlots', state.sound.customSlots);
+    await api.configSet('soundPreset', state.sound.preset);
+    await api.configSet('eqBands', state.sound.bands);
+  } catch {}
+  if (nameInput) nameInput.value = '';
+  renderCustomSlots(); markPreset(); syncFeatureUI();
+  toast(`已保存到「${name}」`);
+}
+
+/* 删除某个自定义槽位 */
+async function deleteCustomSlot(i) {
+  if (!state.sound.customSlots[i]) return;
+  const name = state.sound.customSlots[i].name;
+  askConfirm('删除自定义音效', `确定删除「${name}」吗？`, async () => {
+    state.sound.customSlots[i] = null;
+    try { await api.configSet('eqCustomSlots', state.sound.customSlots); } catch {}
+    // 若删除的是当前生效槽位，回退到原声
+    if (state.sound.preset === 'custom:' + i) {
+      state.sound.preset = 'off';
+      state.sound.bands = [0,0,0,0,0,0,0,0,0,0];
+      try { await api.configSet('soundPreset', 'off'); await api.configSet('eqBands', state.sound.bands); } catch {}
+      await setSoundEnabled(false);
+      refreshEqSliders();
+    }
+    renderCustomSlots(); markPreset(); syncFeatureUI();
+    toast(`已删除「${name}」`);
+  }, '删除');
+}
+
+/* 用 state.sound.bands 刷新滑杆数值 */
+function refreshEqSliders() {
+  $('eqBands')?.querySelectorAll('[data-eq]').forEach(input => {
+    const i = +input.dataset.eq, v = state.sound.bands[i];
+    input.value = v;
+    const lab = $('eqBands').querySelector(`[data-eq-val="${i}"]`);
+    if (lab) lab.textContent = (v > 0 ? '+' : '') + v;
+  });
+}
+
+function applySound() {
+  const E = window.FnAudioEngine; if (!E) return;
+  if (state.sound.enabled) E.ensure(audio);
+  E.setEQ(state.sound.bands);
+  E.setEQEnabled(state.sound.enabled);
+}
+
+async function setSoundEnabled(on) {
+  state.sound.enabled = !!on;
+  try { await api.configSet('soundEnabled', state.sound.enabled); } catch {}
+  if (state.sound.enabled && state.sound.preset === 'off') {
+    state.sound.preset = 'custom';
+    try { await api.configSet('soundPreset', state.sound.preset); } catch {}
+  }
+  applySound();
+  syncFeatureUI();
+  markPreset();
+}
+
+function openSoundEffect() {
+  buildEqBands();
+  refreshEqSliders();
+  renderCustomSlots();
+  markPreset();
+  $('soundEffectModal').classList.remove('hidden');
+}
+
+/* ----- 目录配置 ----- */
+async function changeDir(kind) {
+  const cur = state.dirs[kind];
+  const picked = await api.selectDir(cur);
+  if (!picked) return;
+  state.dirs[kind] = picked;
+  try { await api.configSet(kind === 'cache' ? 'cacheDir' : 'downloadDir', picked); } catch {}
+  syncFeatureUI();
+  toast((kind === 'cache' ? '缓存' : '下载') + '目录已更新');
+}
+
+/* ----- 下载 ----- */
+function downloadLabel(t) {
+  const base = `${t.title || '未命名'} - ${artists(t) || '未知歌手'}`.replace(/[\\/:*?"<>|]/g, '_');
+  return base.trim() || 'song';
+}
+
+async function doDownload(t, overwrite) {
+  const dir = state.dirs.download;
+  if (!dir) { toast('请先在设置中指定下载目录'); return; }
+  toast('已加入下载队列：' + (t.title || '歌曲'));
+  let r;
+  try {
+    r = await api.downloadStart({
+      guid: t.guid, filename: downloadLabel(t), dir, overwrite: !!overwrite,
+      title: t.title || '', artist: artists(t), coverId: t.coverId || ''
+    });
+  } catch (e) { toast('下载失败：' + (e.message || e)); return; }
+  if (!r?.ok) { toast('下载失败：' + (r?.error || '未知错误')); return; }
+  // 任务异步执行，进度/完成由 download:tasks 事件推送；此处仅同步一次列表
+  state.downloads = await api.downloadTasks() || [];
+  if (state.view === 'downloads') renderDownloads($('content'));
+}
+async function downloadTrack(t) {
+  if (!t || !t.guid) { toast('没有可下载的歌曲'); return; }
+  const dir = state.dirs.download;
+  if (!dir) { toast('请先在设置中指定下载目录'); return; }
+  // 重复下载：提示并覆盖本地已有文件
+  let has = null;
+  try { has = await api.libraryHas(t.guid); } catch {}
+  if (has) {
+    askConfirm('重复下载', `「${t.title || '该歌曲'}」已下载到本地，重复下载将覆盖本地已有文件。是否继续？`, () => doDownload(t, true), '覆盖下载');
+    return;
+  }
+  await doDownload(t, false);
+}
+
+/* ----- 事件绑定 ----- */
+// 频谱：点击非滑块区域展开/收起选项；点滑块仅切换开关
+$('spectrumExpandRow')?.addEventListener('click', e => {
+  if (e.target.closest('[data-no-expand]')) return;
+  const panel = $('spectrumOptions'), caret = $('spectrumCaret');
+  panel.classList.toggle('hidden');
+  caret.classList.toggle('open', !panel.classList.contains('hidden'));
+});
+$('spectrumSwitch')?.addEventListener('click', e => { e.stopPropagation(); setSpectrumEnabled(!state.spectrum.enabled); });
+document.querySelectorAll('[data-spectrum-style]').forEach(b => {
+  b.onclick = async e => {
+    e.stopPropagation();
+    state.spectrum.style = b.dataset.spectrumStyle;
+    try { await api.configSet('spectrumStyle', state.spectrum.style); } catch {}
+    syncFeatureUI();
+  };
+});
+$('spectrumColor')?.addEventListener('input', async e => {
+  state.spectrum.color = e.target.value;
+  const v = $('spectrumColorVal'); if (v) v.textContent = state.spectrum.color;
+  try { await api.configSet('spectrumColor', state.spectrum.color); } catch {}
+});
+
+// 音效：点击非滑块区域打开音效页；点滑块仅切换开关
+$('soundExpandRow')?.addEventListener('click', e => {
+  if (e.target.closest('[data-no-expand]')) return;
+  openSoundEffect();
+});
+$('soundSwitch')?.addEventListener('click', e => { e.stopPropagation(); setSoundEnabled(!state.sound.enabled); });
+$('soundEffectClose').onclick = () => $('soundEffectModal').classList.add('hidden');
+
+// 内置音效预设
+document.querySelectorAll('.preset-btn').forEach(b => {
+  b.onclick = async () => {
+    const p = b.dataset.preset;
+    if (p === 'off') {
+      state.sound.preset = 'off';
+      state.sound.bands = [0,0,0,0,0,0,0,0,0,0];
+      await setSoundEnabled(false);
+    } else {
+      state.sound.bands = (window.FnAudioEngine.PRESETS[p] || [0,0,0,0,0,0,0,0,0,0]).slice();
+      state.sound.preset = p;
+      if (!state.sound.enabled) await setSoundEnabled(true);
+      else { applySound(); syncFeatureUI(); }
+      try { await api.configSet('soundPreset', p); await api.configSet('eqBands', state.sound.bands); } catch {}
+      refreshEqSliders();
+    }
+    markPreset();
+  };
+});
+$('eqReset').onclick = () => {
+  state.sound.bands = [0,0,0,0,0,0,0,0,0,0];
+  state.sound.preset = 'off';
+  applySound();
+  refreshEqSliders();
+  markPreset(); syncFeatureUI();
+};
+// 保存到 3 个自定义槽位
+document.querySelectorAll('.eq-save-slot').forEach(b => {
+  b.onclick = () => saveCustomSlot(+b.dataset.saveSlot);
+});
+
+// 目录更改
+$('cacheDirBtn').onclick = () => changeDir('cache');
+$('downloadDirBtn').onclick = () => changeDir('download');
+
+// 下载：播放页按钮 + 歌曲更多菜单
+$('ppDownload').onclick = e => { e.stopPropagation(); downloadTrack(menuTrack()); };
 
 init();

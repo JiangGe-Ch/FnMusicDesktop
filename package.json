@@ -1,6 +1,6 @@
 {
   "name": "fnmusicdesktop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "非官方的飞牛 NAS 音乐桌面客户端 - 桌面歌词版",
   "main": "src/main/index.js",
   "author": "WorkBuddy",

@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>FnMusicDesktop - 飞牛 NAS 音乐（非官方）</title>
   <link rel="stylesheet" href="style.css">
+  <script src="audio-engine.js"></script>
 </head>
 <body>
   <!-- 沉浸式窗口控制：悬浮透明，融入界面，默认半透明、鼠标移入显现 -->
@@ -39,6 +40,9 @@
           <button id="loginBtn" class="btn-primary">登录</button>
         </div>
         <div id="loginError" class="login-error"></div>
+        <div class="login-divider"><span>或</span></div>
+        <button id="offlineBtn" class="btn-offline">▣ &nbsp;浏览本地曲库（离线）</button>
+        <p class="offline-hint">无需连接 NAS，可直接浏览和播放已下载的歌曲</p>
         <p class="unofficial-notice">非官方客户端，与飞牛（FnOS）官方无关、未经官方授权或背书。</p>
       </div>
     </div>
@@ -50,20 +54,22 @@
       <div class="side-brand"><span class="side-logo">♫</span><span class="nav-text">FnMusic</span><span class="unofficial-badge">非官方</span></div>
       <nav class="nav">
         <div class="nav-group">
-          <div class="nav-item active" data-view="home"><span class="nav-ico">⌂</span><span class="nav-text">首页</span></div>
-          <div class="nav-item" data-view="favorite"><span class="nav-ico">♥</span><span class="nav-text">收藏</span></div>
-          <div class="nav-item" data-view="recent"><span class="nav-ico">◷</span><span class="nav-text">最近</span></div>
-          <div class="nav-item" data-view="album"><span class="nav-ico">▦</span><span class="nav-text">专辑</span></div>
-          <div class="nav-item" data-view="artist"><span class="nav-ico">♙</span><span class="nav-text">歌手</span></div>
-          <div class="nav-item" data-view="genre"><span class="nav-ico">♫</span><span class="nav-text">风格</span></div>
+          <div class="nav-item nas-only active" data-view="home"><span class="nav-ico">⌂</span><span class="nav-text">首页</span></div>
+          <div class="nav-item nas-only" data-view="favorite"><span class="nav-ico">♥</span><span class="nav-text">收藏</span></div>
+          <div class="nav-item nas-only" data-view="recent"><span class="nav-ico">◷</span><span class="nav-text">最近</span></div>
+          <div class="nav-item nas-only" data-view="album"><span class="nav-ico">▦</span><span class="nav-text">专辑</span></div>
+          <div class="nav-item nas-only" data-view="artist"><span class="nav-ico">♙</span><span class="nav-text">歌手</span></div>
+          <div class="nav-item nas-only" data-view="genre"><span class="nav-ico">♫</span><span class="nav-text">风格</span></div>
         </div>
-        <div class="nav-group-title"><span class="nav-text">音乐库</span></div>
+        <div class="nav-group-title nas-only"><span class="nav-text">音乐库</span></div>
         <div class="nav-group">
-          <div class="nav-item" data-view="library"><span class="nav-ico">☰</span><span class="nav-text">音乐库</span></div>
-          <div class="nav-item" data-view="folder"><span class="nav-ico">▤</span><span class="nav-text">文件夹</span></div>
+          <div class="nav-item nas-only" data-view="library"><span class="nav-ico">☰</span><span class="nav-text">音乐库</span></div>
+          <div class="nav-item nas-only" data-view="folder"><span class="nav-ico">▤</span><span class="nav-text">文件夹</span></div>
+          <div class="nav-item" data-view="local"><span class="nav-ico">▣</span><span class="nav-text">本地曲库</span></div>
+          <div class="nav-item" data-view="downloads"><span class="nav-ico">⇩</span><span class="nav-text">下载管理</span></div>
         </div>
-        <div class="nav-group-title"><span class="nav-text">歌单</span> <button id="addPlaylistNav" class="nav-add" title="新建歌单">＋</button></div>
-        <div class="nav-group" id="playlistNav">
+        <div class="nav-group-title nas-only"><span class="nav-text">歌单</span> <button id="addPlaylistNav" class="nav-add" title="新建歌单">＋</button></div>
+        <div class="nav-group nas-only" id="playlistNav">
           <div class="nav-item" data-view="playlist"><span class="nav-ico">♬</span><span class="nav-text">我的歌单</span></div>
         </div>
       </nav>
@@ -80,7 +86,7 @@
           <button id="backBtn" class="icon-btn hidden">‹</button>
           <h2 id="viewTitle">首页</h2>
         </div>
-        <div class="topbar-search">
+        <div class="topbar-search nas-only">
           <span class="ts-ico">⌕</span>
           <input id="globalSearch" type="text" placeholder="搜索歌曲 / 歌手 / 专辑 / 歌单" autocomplete="off">
           <button id="globalSearchBtn" class="ts-btn">搜索</button>
@@ -139,15 +145,19 @@
     <!-- 播放页（参考 web 端全屏显示覆盖层） -->
     <div id="playerPage" class="player-page hidden">
       <div id="playerBg" class="player-bg"></div>
+      <canvas id="ppSpectrum" class="pp-spectrum hidden"></canvas>
       <button id="playerClose" class="pp-round pp-close" title="收起" aria-label="收起"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg></button>
       <button id="playerFull" class="pp-round pp-full" title="全屏" aria-label="全屏">⛶</button>
       <div class="pp-body">
         <div class="pp-left">
-          <img id="ppCover" class="pp-cover" src="" alt="">
+          <div class="pp-cover-wrap">
+            <img id="ppCover" class="pp-cover" src="" alt="">
+          </div>
           <div class="pp-song">
             <div class="pp-song-main">
               <div><div id="ppTitle" class="pp-title">未播放</div><div id="ppArtist" class="pp-artist"></div></div>
               <div class="pp-song-actions">
+                <button id="ppDownload" class="pp-fav pp-action-icon" title="下载歌曲">⇩</button>
                 <button id="ppLyricToggle" class="pp-fav pp-lyric-toggle" title="桌面歌词">词</button>
                 <button id="ppLyricStyle" class="pp-fav pp-lyric-style" title="歌词样式">A</button>
                 <button id="ppFav" class="pp-fav" title="收藏">♡</button>
@@ -215,15 +225,92 @@
       </div>
     </div>
   </div>
-  <!-- 设置弹窗：仅桌面歌词开关（字体相关设置已移至歌词悬浮窗 / 播放页歌词样式入口） -->
+  <!-- 设置弹窗：桌面歌词 / 频谱动效 / 音效 / 目录 -->
   <div id="playerSettingsModal" class="modal-mask hidden">
     <div class="modal-box settings-box">
       <div class="modal-head"><span>设置</span><button id="playerSettingsClose" class="modal-close">✕</button></div>
       <div class="modal-body settings-body">
+        <div class="settings-section">播放</div>
         <div class="setting-row"><span>显示桌面歌词</span>
           <button id="settingLyricSwitch" class="switch" role="switch" aria-checked="false" aria-label="显示桌面歌词"><span class="switch-thumb"></span></button>
         </div>
         <p class="settings-tip">字体大小、高亮颜色、位置与锁定请在桌面歌词悬浮窗口上调整。</p>
+
+        <!-- 频谱动效：滑块开关 + 点击整行非滑块区域展开选项 -->
+        <div class="setting-group">
+          <div class="setting-row setting-expand" id="spectrumExpandRow" role="button" tabindex="0">
+            <span>播放页频谱动效</span>
+            <span class="setting-inline">
+              <button id="spectrumSwitch" class="switch" role="switch" aria-checked="false" aria-label="播放页频谱动效" data-no-expand><span class="switch-thumb"></span></button>
+              <span id="spectrumCaret" class="expand-caret">›</span>
+            </span>
+          </div>
+          <div id="spectrumOptions" class="setting-subpanel hidden">
+            <div class="setting-row"><span>样式</span>
+              <span class="seg-control">
+                <button class="seg-btn active" data-spectrum-style="bars">竖条</button>
+                <button class="seg-btn" data-spectrum-style="wave">波浪</button>
+              </span>
+            </div>
+            <div class="setting-row"><span>频谱颜色</span>
+              <span class="setting-inline"><input id="spectrumColor" type="color" value="#ff5b6e"><span class="setting-hint" id="spectrumColorVal">#ff5b6e</span></span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 音效：滑块开关 + 点击整行非滑块区域打开音效页 -->
+        <div class="settings-section">音效</div>
+        <div class="setting-row setting-expand" id="soundExpandRow" role="button" tabindex="0">
+          <span>音效</span>
+          <span class="setting-inline">
+            <span class="setting-hint" id="soundCurrent">关闭</span>
+            <button id="soundSwitch" class="switch" role="switch" aria-checked="false" aria-label="音效" data-no-expand><span class="switch-thumb"></span></button>
+            <span class="expand-caret">›</span>
+          </span>
+        </div>
+
+        <div class="settings-section">存储目录</div>
+        <div class="setting-row setting-dir" data-dir="cache">
+          <span>在线播放缓存</span>
+          <span class="setting-inline"><span class="dir-path" id="cacheDirPath"></span><button class="dir-btn" id="cacheDirBtn" title="选择缓存目录">更改</button></span>
+        </div>
+        <div class="setting-row setting-dir" data-dir="download">
+          <span>歌曲下载目录</span>
+          <span class="setting-inline"><span class="dir-path" id="downloadDirPath"></span><button class="dir-btn" id="downloadDirBtn" title="选择下载目录">更改</button></span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 音效选择弹窗：10 段均衡器 + 预设 + 自定义保存 -->
+  <div id="soundEffectModal" class="modal-mask hidden">
+    <div class="modal-box sound-box">
+      <div class="modal-head"><span>音效设置</span><button id="soundEffectClose" class="modal-close">✕</button></div>
+      <div class="modal-body sound-body">
+        <div class="sound-presets">
+          <button class="preset-btn" data-preset="off">原声</button>
+          <button class="preset-btn" data-preset="bass">重低音</button>
+          <button class="preset-btn" data-preset="surround">3D 环绕</button>
+          <button class="preset-btn" data-preset="vocal">清澈人声</button>
+        </div>
+        <div class="sound-custom">
+          <div class="sound-custom-head">自定义音效（3 个位置）· 点击加载，✕ 删除</div>
+          <div id="customSlots" class="custom-slots"></div>
+        </div>
+        <div class="eq-chart">
+          <div id="eqBands" class="eq-bands"></div>
+          <div class="eq-scale"><span>+12</span><span>0</span><span>-12</span></div>
+        </div>
+        <div class="sound-footer">
+          <span class="setting-hint">拖动滑杆调节 10 段均衡器（-12 ~ +12 dB）</span>
+          <span class="sound-actions">
+            <button id="eqReset" class="modal-secondary">重置</button>
+            <input id="eqSlotName" class="eq-slot-name" type="text" placeholder="音效名称" maxlength="16">
+            <button class="modal-secondary eq-save-slot" data-save-slot="0" title="保存到位置 1">存 1</button>
+            <button class="modal-secondary eq-save-slot" data-save-slot="1" title="保存到位置 2">存 2</button>
+            <button class="modal-secondary eq-save-slot" data-save-slot="2" title="保存到位置 3">存 3</button>
+          </span>
+        </div>
       </div>
     </div>
   </div>
